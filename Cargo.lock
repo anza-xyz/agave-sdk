@@ -1282,9 +1282,9 @@ dependencies = [
 
 [[package]]
 name = "rts-alloc"
-version = "5.1.0"
+version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a7239c091a5c3e96677bb7ad465b4ffe87f6c4a8b4db6a260f16863b57cff63"
+checksum = "f135382c1df36c5697239e8702ccb432d02d2672f78848c7743ee9be879080cb"
 dependencies = [
  "libc",
  "windows-sys",
