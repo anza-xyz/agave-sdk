@@ -63,6 +63,12 @@
 //! - If the protocol does not return the memory to the sender, the receiver is
 //!   responsible for freeing it.
 //!
+//! # External scheduler responsibilities
+//!
+//! Agave treats the external scheduler as an operator-trusted component and
+//! relies on it to schedule transactions in accordance with protocol rules.
+//! This includes avoiding account lock conflicts and keeping each block within
+//! its cost and serialized entry byte limits.
 
 /// Returns the major version of this crate.
 pub fn version() -> u64 {
