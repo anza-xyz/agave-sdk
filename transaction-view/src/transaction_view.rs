@@ -8,7 +8,7 @@ use {
         sanitize::sanitize,
         signature_frame::{
             ED25519_SIGNATURE_BYTES, FALCON512_NATIVE_ENTRY_BYTES, FALCON512_PUBLIC_KEY_BYTES,
-            FALCON512_SIGNATURE_BYTES,
+            FALCON512_SIGNATURE_BYTES, ML_DSA_44_SIGNATURE_BYTES,
         },
         transaction_config_view::{SignatureScheme, TransactionConfigView},
         transaction_frame::TransactionFrame,
@@ -28,8 +28,8 @@ use {
 pub type UnsanitizedTransactionView<D> = TransactionView<false, D>;
 /// A structurally sanitized transaction view.
 ///
-/// For Falcon-512, use [`TransactionView::signatures_view`]. The SDK
-/// signature accessors on [`SVMStaticTransaction`] panic for these schemes.
+/// For Falcon-512 and ML-DSA-44, use [`TransactionView::signatures_view`].
+/// The SDK signature accessors on [`SVMStaticTransaction`] panic for these schemes.
 pub type SanitizedTransactionView<D> = TransactionView<true, D>;
 
 /// The signatures of a transaction, grouped by their shared scheme.
@@ -38,6 +38,7 @@ pub enum SignaturesView<'a> {
     Ed25519(Ed25519Signatures<'a>),
     Falcon512Mapped(Falcon512MappedSignatures<'a>),
     Falcon512Native(Falcon512NativeSignatures<'a>),
+    MlDsa44Mapped(MlDsa44MappedSignatures<'a>),
 }
 
 /// A borrowed view of the transaction's Ed25519 signatures.
@@ -121,6 +122,28 @@ impl<'a> Falcon512NativeSignatures<'a> {
     #[inline]
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &'a Falcon512Pair> + use<'a> {
         self.entries.iter()
+    }
+}
+
+/// A borrowed view of the transaction's mapped ML-DSA-44 signatures.
+#[derive(Clone, Copy, Debug)]
+pub struct MlDsa44MappedSignatures<'a> {
+    signatures: &'a [[u8; ML_DSA_44_SIGNATURE_BYTES]],
+}
+
+impl<'a> MlDsa44MappedSignatures<'a> {
+    /// Return the signature at a zero-based index in wire order.
+    #[inline]
+    pub fn get(&self, index: usize) -> Option<&'a [u8; ML_DSA_44_SIGNATURE_BYTES]> {
+        self.signatures.get(index)
+    }
+
+    /// Iterate over signatures in wire order.
+    #[inline]
+    pub fn iter(
+        &self,
+    ) -> impl ExactSizeIterator<Item = &'a [u8; ML_DSA_44_SIGNATURE_BYTES]> + use<'a> {
+        self.signatures.iter()
     }
 }
 
@@ -276,6 +299,11 @@ impl<const SANITIZED: bool, D: AsRef<[u8]>> TransactionView<SANITIZED, D> {
                 SignatureScheme::Falcon512Native => SignaturesView::Falcon512Native(
                     Falcon512NativeSignatures::from_bytes(frame.signature_bytes(bytes)),
                 ),
+                SignatureScheme::MlDsa44Mapped => {
+                    SignaturesView::MlDsa44Mapped(MlDsa44MappedSignatures {
+                        signatures: frame.signature_bytes(bytes),
+                    })
+                }
             }
         }
     }
@@ -493,7 +521,9 @@ impl<D: AsRef<[u8]>> SVMStaticTransaction for TransactionView<true, D> {
 
         let signatures = match self.signatures_view() {
             SignaturesView::Ed25519(view) => view.signatures,
-            SignaturesView::Falcon512Mapped(_) | SignaturesView::Falcon512Native(_) => {
+            SignaturesView::Falcon512Mapped(_)
+            | SignaturesView::Falcon512Native(_)
+            | SignaturesView::MlDsa44Mapped(_) => {
                 todo!("expose scheme-aware signature views through SVMStaticTransaction")
             }
         };
@@ -724,7 +754,9 @@ mod tests {
                 assert_eq!(signatures.get(0), Some(tx.signatures[0].as_array()));
                 assert_eq!(signatures.get(1), None);
             }
-            SignaturesView::Falcon512Mapped(_) | SignaturesView::Falcon512Native(_) => {
+            SignaturesView::Falcon512Mapped(_)
+            | SignaturesView::Falcon512Native(_)
+            | SignaturesView::MlDsa44Mapped(_) => {
                 panic!("expected Ed25519 signatures")
             }
         }
@@ -739,34 +771,36 @@ mod tests {
         assert_eq!(instructions[0].data, &[1, 2, 3, 4]);
     }
 
-    fn v1_falcon512_message(scheme_id: u32) -> (Vec<u8>, [Pubkey; 2]) {
-        let mut message = vec![v1::V1_PREFIX, 2, 0, 0];
+    const SIGNER_ADDRESSES: [Pubkey; 2] = [
+        Pubkey::new_from_array([3; 32]),
+        Pubkey::new_from_array([4; 32]),
+    ];
+
+    fn v1_signature_scheme_message(scheme_id: u32, addresses: &[Pubkey]) -> Vec<u8> {
+        let num_signers = u8::try_from(addresses.len()).unwrap();
+        let mut message = vec![v1::V1_PREFIX, num_signers, 0, 0];
         message.extend_from_slice(&((1u32 << 4) | (1 << 5)).to_le_bytes());
         message.extend_from_slice(&[0; 32]); // Lifetime specifier
-        message.extend_from_slice(&[0, 2]); // Instruction and address counts
-        let addresses = [
-            Pubkey::new_from_array([3; 32]),
-            Pubkey::new_from_array([4; 32]),
-        ];
-        for address in &addresses {
+        message.extend_from_slice(&[0, num_signers]); // Instruction and address counts
+        for address in addresses {
             message.extend_from_slice(address.as_ref());
         }
         message.extend_from_slice(&(32 * 1024u32).to_le_bytes()); // Heap size
         message.extend_from_slice(&scheme_id.to_le_bytes());
-        (message, addresses)
+        message
     }
 
     #[test]
     fn test_v1_falcon512_mapped_signatures() {
         use crate::result::TransactionViewError;
 
-        let (message, addresses) = v1_falcon512_message(1);
+        let message = v1_signature_scheme_message(1, &SIGNER_ADDRESSES);
         let signatures = [[5; 666], [6; 666]];
         let mut bytes = message.clone();
         bytes.extend_from_slice(signatures.as_flattened());
         let view = SanitizedTransactionView::try_new_sanitized(bytes.as_slice()).unwrap();
         assert_eq!(view.message_data(), message);
-        assert_eq!(view.static_account_keys(), &addresses);
+        assert_eq!(view.static_account_keys(), &SIGNER_ADDRESSES);
         assert_eq!(view.num_signatures(), 2);
         let config = view.transaction_config().unwrap();
         assert_eq!(config.requested_heap_size(), Some(32 * 1024));
@@ -777,7 +811,9 @@ mod tests {
                 assert_eq!(parsed.get(1), Some(&signatures[1]));
                 assert_eq!(parsed.get(2), None);
             }
-            SignaturesView::Ed25519(_) | SignaturesView::Falcon512Native(_) => {
+            SignaturesView::Ed25519(_)
+            | SignaturesView::Falcon512Native(_)
+            | SignaturesView::MlDsa44Mapped(_) => {
                 panic!("expected Falcon-512-Mapped signatures")
             }
         }
@@ -801,7 +837,7 @@ mod tests {
     fn test_v1_falcon512_native_signatures() {
         use crate::result::TransactionViewError;
 
-        let (message, addresses) = v1_falcon512_message(2);
+        let message = v1_signature_scheme_message(2, &SIGNER_ADDRESSES);
         let public_keys = [[5; 897], [6; 897]];
         let signatures = [[7; 666], [8; 666]];
         let mut bytes = message.clone();
@@ -812,7 +848,7 @@ mod tests {
 
         let view = SanitizedTransactionView::try_new_sanitized(bytes.as_slice()).unwrap();
         assert_eq!(view.message_data(), message);
-        assert_eq!(view.static_account_keys(), &addresses);
+        assert_eq!(view.static_account_keys(), &SIGNER_ADDRESSES);
         assert_eq!(view.num_signatures(), 2);
         assert_eq!(
             view.transaction_config().unwrap().signature_scheme(),
@@ -834,6 +870,43 @@ mod tests {
         assert!(entries.iter().eq(&expected));
         assert_eq!(entries.get(1), Some(&expected[1]));
         assert_eq!(entries.get(2), None);
+        assert_eq!(
+            UnsanitizedTransactionView::try_new_unsanitized(&bytes[..bytes.len() - 1]).unwrap_err(),
+            TransactionViewError::ParseError
+        );
+
+        let len = bytes.len();
+        bytes.push(0);
+        let (view, consumed) =
+            SanitizedTransactionView::try_new_sanitized_from_prefix(bytes.as_slice()).unwrap();
+        assert_eq!(consumed, len);
+        assert_eq!(view.data(), &bytes[..len]);
+    }
+
+    #[test]
+    fn test_v1_ml_dsa_44_mapped_signatures() {
+        use crate::result::TransactionViewError;
+
+        let addresses = &SIGNER_ADDRESSES[..1];
+        let message = v1_signature_scheme_message(3, addresses);
+        let signature = [9; 2420];
+        let mut bytes = message.clone();
+        bytes.extend_from_slice(&signature);
+
+        let view = SanitizedTransactionView::try_new_sanitized(bytes.as_slice()).unwrap();
+        assert_eq!(view.message_data(), message);
+        assert_eq!(view.static_account_keys(), addresses);
+        assert_eq!(view.num_signatures(), 1);
+        assert_eq!(
+            view.transaction_config().unwrap().signature_scheme(),
+            SignatureScheme::MlDsa44Mapped
+        );
+        let SignaturesView::MlDsa44Mapped(signatures) = view.signatures_view() else {
+            panic!("expected ML-DSA-44-Mapped signatures");
+        };
+        assert!(signatures.iter().eq([&signature]));
+        assert_eq!(signatures.get(0), Some(&signature));
+        assert_eq!(signatures.get(1), None);
         assert_eq!(
             UnsanitizedTransactionView::try_new_unsanitized(&bytes[..bytes.len() - 1]).unwrap_err(),
             TransactionViewError::ParseError
@@ -916,7 +989,9 @@ mod tests {
         assert!(matches!(view.version(), TransactionVersion::V1));
         match view.signatures_view() {
             SignaturesView::Ed25519(signatures) => assert_eq!(signatures.iter().len(), 1),
-            SignaturesView::Falcon512Mapped(_) | SignaturesView::Falcon512Native(_) => {
+            SignaturesView::Falcon512Mapped(_)
+            | SignaturesView::Falcon512Native(_)
+            | SignaturesView::MlDsa44Mapped(_) => {
                 panic!("expected Ed25519 signatures")
             }
         }
