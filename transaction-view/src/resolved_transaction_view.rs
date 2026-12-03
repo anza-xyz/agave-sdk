@@ -281,11 +281,11 @@ where
 
 impl<D: AsRef<[u8]>, A> SVMStaticTransaction for ResolvedTransactionView<D, A> {
     fn signature(&self) -> &Signature {
-        &self.view.signatures()[0]
+        SVMStaticTransaction::signature(&self.view)
     }
 
     fn signatures(&self) -> &[Signature] {
-        self.view.signatures()
+        SVMStaticTransaction::signatures(&self.view)
     }
 }
 

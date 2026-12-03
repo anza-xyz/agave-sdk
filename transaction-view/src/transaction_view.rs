@@ -3,13 +3,13 @@ use {
         address_table_lookup_frame::AddressTableLookupIterator,
         instructions_frame::InstructionsIterator, message_frame::MessageFrame,
         message_view::MessageViewRef, result::Result, sanitize::sanitize,
-        transaction_config_view::TransactionConfigView, transaction_frame::TransactionFrame,
-        transaction_version::TransactionVersion,
+        signature_frame::ED25519_SIGNATURE_BYTES, transaction_config_view::TransactionConfigView,
+        transaction_frame::TransactionFrame, transaction_version::TransactionVersion,
     },
     core::fmt::{Debug, Formatter},
     solana_hash::Hash,
     solana_pubkey::Pubkey,
-    solana_signature::Signature,
+    solana_signature::Signature as SdkSignature,
     solana_svm_transaction::{
         instruction::SVMInstruction, message_address_table_lookup::SVMMessageAddressTableLookup,
         svm_message::SVMStaticMessage, svm_transaction::SVMStaticTransaction,
@@ -19,6 +19,34 @@ use {
 // alias for convenience
 pub type UnsanitizedTransactionView<D> = TransactionView<false, D>;
 pub type SanitizedTransactionView<D> = TransactionView<true, D>;
+
+/// The signatures of a transaction, grouped by their shared scheme.
+#[derive(Clone, Copy, Debug)]
+pub enum SignaturesView<'a> {
+    Ed25519(Ed25519Signatures<'a>),
+}
+
+/// A borrowed view of the transaction's Ed25519 signatures.
+#[derive(Clone, Copy, Debug)]
+pub struct Ed25519Signatures<'a> {
+    signatures: &'a [[u8; ED25519_SIGNATURE_BYTES]],
+}
+
+impl<'a> Ed25519Signatures<'a> {
+    /// Return the signature at a zero-based index in wire order.
+    #[inline]
+    pub fn get(&self, index: usize) -> Option<&'a [u8; ED25519_SIGNATURE_BYTES]> {
+        self.signatures.get(index)
+    }
+
+    /// Iterate over signatures in wire order.
+    #[inline]
+    pub fn iter(
+        &self,
+    ) -> impl ExactSizeIterator<Item = &'a [u8; ED25519_SIGNATURE_BYTES]> + use<'a> {
+        self.signatures.iter()
+    }
+}
 
 /// A view into a serialized transaction.
 ///
@@ -153,12 +181,16 @@ impl<const SANITIZED: bool, D: AsRef<[u8]>> TransactionView<SANITIZED, D> {
         self.frame.message.total_readonly_lookup_accounts()
     }
 
-    /// Return the slice of signatures in the transaction.
+    /// Return the transaction's signatures and their shared scheme.
     #[inline]
-    pub fn signatures(&self) -> &[Signature] {
-        let data = self.data();
-        // SAFETY: `frame` was created from `data`.
-        unsafe { self.frame.signature.signatures(data) }
+    pub fn signatures_view(&self) -> SignaturesView<'_> {
+        // SAFETY: The signature frame was parsed from this buffer.
+        let signatures = unsafe {
+            self.frame
+                .signature
+                .ed25519_signature_bytes(self.data.as_ref())
+        };
+        SignaturesView::Ed25519(Ed25519Signatures { signatures })
     }
 
     /// Return the slice of static account keys in the transaction.
@@ -276,7 +308,7 @@ impl<const SANITIZED: bool, D: AsRef<[u8]>> Debug for TransactionView<SANITIZED,
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("TransactionView")
             .field("frame", &self.frame)
-            .field("signatures", &self.signatures())
+            .field("signatures", &self.signatures_view())
             .field("static_account_keys", &self.static_account_keys())
             .field("recent_blockhash", &self.recent_blockhash())
             .field("instructions", &self.instructions_iter())
@@ -356,12 +388,19 @@ impl<D: AsRef<[u8]>> SVMStaticMessage for TransactionView<true, D> {
 }
 
 impl<D: AsRef<[u8]>> SVMStaticTransaction for TransactionView<true, D> {
-    fn signature(&self) -> &Signature {
+    fn signature(&self) -> &SdkSignature {
         &self.signatures()[0]
     }
 
-    fn signatures(&self) -> &[Signature] {
-        self.signatures()
+    fn signatures(&self) -> &[SdkSignature] {
+        const _: () = assert!(core::mem::size_of::<SdkSignature>() == ED25519_SIGNATURE_BYTES);
+        const _: () = assert!(core::mem::align_of::<SdkSignature>() == 1);
+
+        let SignaturesView::Ed25519(view) = self.signatures_view();
+        let signatures = view.signatures;
+        // SAFETY: SdkSignature is a transparent wrapper around the byte array
+        // with the same layout and no additional validity requirements.
+        unsafe { core::slice::from_raw_parts(signatures.as_ptr().cast(), signatures.len()) }
     }
 }
 
@@ -432,11 +471,11 @@ impl<D: AsRef<[u8]>> SVMStaticMessage for &TransactionView<true, D> {
 }
 
 impl<D: AsRef<[u8]>> SVMStaticTransaction for &TransactionView<true, D> {
-    fn signature(&self) -> &Signature {
+    fn signature(&self) -> &SdkSignature {
         <TransactionView<true, D> as SVMStaticTransaction>::signature(self)
     }
 
-    fn signatures(&self) -> &[Signature] {
+    fn signatures(&self) -> &[SdkSignature] {
         <TransactionView<true, D> as SVMStaticTransaction>::signatures(self)
     }
 }
@@ -449,7 +488,6 @@ mod tests {
             Message, MessageHeader, VersionedMessage, compiled_instruction::CompiledInstruction, v1,
         },
         solana_pubkey::Pubkey,
-        solana_signature::Signature,
         solana_system_interface::instruction as system_instruction,
         solana_transaction::versioned::VersionedTransaction,
     };
@@ -495,7 +533,7 @@ mod tests {
     fn multiple_transfers() -> VersionedTransaction {
         let payer = Pubkey::new_unique();
         VersionedTransaction {
-            signatures: vec![Signature::default()], // 1 signature to be valid.
+            signatures: vec![SdkSignature::default()], // 1 signature to be valid.
             message: VersionedMessage::Legacy(Message::new(
                 &[
                     system_instruction::transfer(&payer, &Pubkey::new_unique(), 1),
@@ -516,7 +554,7 @@ mod tests {
         let program = Pubkey::new_unique();
 
         VersionedTransaction {
-            signatures: vec![Signature::default()],
+            signatures: vec![SdkSignature::default()],
             message: VersionedMessage::V1(v1::Message {
                 header: MessageHeader {
                     num_required_signatures: 1,
@@ -577,7 +615,19 @@ mod tests {
         let bytes = wincode::serialize(&tx).unwrap();
         let view = TransactionView::try_new_unsanitized(bytes.as_slice()).unwrap();
 
-        assert_eq!(view.signatures().len(), 1);
+        match view.signatures_view() {
+            SignaturesView::Ed25519(signatures) => {
+                assert!(
+                    signatures
+                        .iter()
+                        .eq(tx.signatures.iter().map(SdkSignature::as_array))
+                );
+                assert_eq!(signatures.get(0), Some(tx.signatures[0].as_array()));
+                assert_eq!(signatures.get(1), None);
+            }
+        }
+        let sanitized = SanitizedTransactionView::try_new_sanitized(bytes.as_slice()).unwrap();
+        assert_eq!(SVMStaticTransaction::signatures(&sanitized), &tx.signatures);
         assert_eq!(view.static_account_keys().len(), 2);
 
         let instructions: Vec<_> = view.instructions_iter().collect();
@@ -654,7 +704,9 @@ mod tests {
         assert_eq!(consumed_len, transaction_bytes.len());
         assert_eq!(view.data(), transaction_bytes.as_slice());
         assert!(matches!(view.version(), TransactionVersion::V1));
-        assert_eq!(view.signatures().len(), 1);
+        match view.signatures_view() {
+            SignaturesView::Ed25519(signatures) => assert_eq!(signatures.iter().len(), 1),
+        }
     }
 
     #[test]
