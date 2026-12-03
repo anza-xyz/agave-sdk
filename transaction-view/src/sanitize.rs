@@ -1,6 +1,7 @@
 use crate::{
     message_view::UnsanitizedMessageViewRef,
     result::{Result, TransactionViewError},
+    signature_frame::ED25519_SIGNATURE_BYTES,
     transaction_version::TransactionVersion,
     transaction_view::UnsanitizedTransactionView,
 };
@@ -52,7 +53,7 @@ fn sanitize_message_size(view: UnsanitizedMessageViewRef<'_>) -> Result<()> {
     // Cannot overflow: at most `u8::MAX` signatures and `u16::MAX` bytes of
     // message.
     let signed_len = usize::from(view.num_required_signatures())
-        .wrapping_mul(core::mem::size_of::<solana_signature::Signature>())
+        .wrapping_mul(ED25519_SIGNATURE_BYTES)
         .wrapping_add(view.data().len());
     // The signatures are prefixed by a one-byte compact-u16 count for
     // sanitized legacy/v0 messages.

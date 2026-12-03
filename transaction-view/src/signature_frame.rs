@@ -1,10 +1,18 @@
-use {
-    crate::{
-        bytes::{advance_offset_for_array, read_byte},
-        result::{Result, TransactionViewError},
-    },
-    solana_signature::Signature,
+use crate::{
+    bytes::{advance_offset_for_array, checked_offset, read_byte},
+    result::{Result, TransactionViewError},
+    transaction_config_view::SignatureScheme,
 };
+
+pub(crate) const ED25519_SIGNATURE_BYTES: usize = 64;
+pub(crate) const FALCON512_SIGNATURE_BYTES: usize = 666;
+pub(crate) const FALCON512_PUBLIC_KEY_BYTES: usize = 897;
+pub(crate) const FALCON512_NATIVE_ENTRY_BYTES: usize =
+    FALCON512_PUBLIC_KEY_BYTES + FALCON512_SIGNATURE_BYTES;
+pub(crate) const ML_DSA_44_SIGNATURE_BYTES: usize = 2420;
+pub(crate) const ML_DSA_44_PUBLIC_KEY_BYTES: usize = 1312;
+pub(crate) const ML_DSA_44_NATIVE_ENTRY_BYTES: usize =
+    ML_DSA_44_PUBLIC_KEY_BYTES + ML_DSA_44_SIGNATURE_BYTES;
 
 /// Metadata for accessing transaction-level signatures in a transaction view.
 #[derive(Debug, Clone)]
@@ -27,8 +35,39 @@ impl SignatureFrame {
             return Err(TransactionViewError::ParseError);
         }
 
-        let signature_offset = *offset as u16;
-        advance_offset_for_array::<Signature>(bytes, offset, u16::from(num_signatures))?;
+        Self::try_new_with_scheme(bytes, offset, num_signatures, SignatureScheme::Ed25519)
+    }
+
+    #[inline]
+    pub(crate) fn try_new_with_scheme(
+        bytes: &[u8],
+        offset: &mut usize,
+        num_signatures: u8,
+        scheme: SignatureScheme,
+    ) -> Result<Self> {
+        let signature_offset = checked_offset(*offset)?;
+        let count = u16::from(num_signatures);
+        match scheme {
+            SignatureScheme::Ed25519 => {
+                advance_offset_for_array::<[u8; ED25519_SIGNATURE_BYTES]>(bytes, offset, count)?;
+            }
+            SignatureScheme::Falcon512Mapped => {
+                advance_offset_for_array::<[u8; FALCON512_SIGNATURE_BYTES]>(bytes, offset, count)?;
+            }
+            SignatureScheme::Falcon512Native => {
+                advance_offset_for_array::<[u8; FALCON512_NATIVE_ENTRY_BYTES]>(
+                    bytes, offset, count,
+                )?;
+            }
+            SignatureScheme::MlDsa44Mapped => {
+                advance_offset_for_array::<[u8; ML_DSA_44_SIGNATURE_BYTES]>(bytes, offset, count)?;
+            }
+            SignatureScheme::MlDsa44Native => {
+                advance_offset_for_array::<[u8; ML_DSA_44_NATIVE_ENTRY_BYTES]>(
+                    bytes, offset, count,
+                )?;
+            }
+        }
 
         Ok(Self {
             num_signatures,
@@ -36,35 +75,21 @@ impl SignatureFrame {
         })
     }
 
-    /// Return the slice of signatures in the transaction.
+    /// Return the validated range as a slice of fixed-size signatures.
+    ///
     /// # Safety
-    ///   - This function must be called with the same `bytes` slice that was
-    ///     used to create the `SignatureFrame` instance.
+    /// `bytes` must be the same buffer used to parse this frame, and `N` must
+    /// match the signature width of the scheme used to parse it.
     #[inline]
-    pub(crate) unsafe fn signatures<'a>(&self, bytes: &'a [u8]) -> &'a [Signature] {
-        // Verify at compile time there are no alignment constraints.
-        const _: () = assert!(
-            core::mem::align_of::<Signature>() == 1,
-            "Signature alignment"
-        );
-        // The length of the slice is not greater than isize::MAX.
-        const _: () =
-            assert!(u8::MAX as usize * core::mem::size_of::<Signature>() <= isize::MAX as usize);
-
-        // SAFETY:
-        // - If this `SignatureFrame` was created from `bytes`:
-        //     - the pointer is valid for the range and is properly aligned.
-        // - `num_signatures` has been verified against the bounds if
-        //   `SignatureFrame` was created successfully.
-        // - `Signature` are just byte arrays; there is no possibility the
-        //   `Signature` are not initialized properly.
-        // - The lifetime of the returned slice is the same as the input
-        //   `bytes`. This means it will not be mutated or deallocated while
-        //   holding the slice.
-        // - The length does not overflow `isize`.
+    pub(crate) unsafe fn signature_bytes<'a, const N: usize>(
+        &self,
+        bytes: &'a [u8],
+    ) -> &'a [[u8; N]] {
+        // SAFETY: The parser checked the full range. Byte arrays have alignment
+        // one and every bit pattern is valid.
         unsafe {
             core::slice::from_raw_parts(
-                bytes.as_ptr().add(usize::from(self.offset)) as *const Signature,
+                bytes.as_ptr().add(usize::from(self.offset)).cast(),
                 usize::from(self.num_signatures),
             )
         }
@@ -73,7 +98,7 @@ impl SignatureFrame {
 
 #[cfg(test)]
 mod tests {
-    use {super::*, solana_short_vec::ShortU16, wincode::Serialize};
+    use {super::*, solana_short_vec::ShortU16, solana_signature::Signature, wincode::Serialize};
 
     fn serialize_short_vec(vec: &Vec<Signature>) -> Vec<u8> {
         wincode::containers::Vec::<Signature, ShortU16>::serialize(vec).unwrap()
@@ -93,7 +118,7 @@ mod tests {
         let frame = SignatureFrame::try_new(&bytes, &mut offset).unwrap();
         assert_eq!(frame.num_signatures, 1);
         assert_eq!(frame.offset, 1);
-        assert_eq!(offset, 1 + core::mem::size_of::<Signature>());
+        assert_eq!(offset, 1 + ED25519_SIGNATURE_BYTES);
     }
 
     #[test]
@@ -104,7 +129,7 @@ mod tests {
         let frame = SignatureFrame::try_new(&bytes, &mut offset).unwrap();
         assert_eq!(frame.num_signatures, 13);
         assert_eq!(frame.offset, 1);
-        assert_eq!(offset, 1 + 13 * core::mem::size_of::<Signature>());
+        assert_eq!(offset, 1 + 13 * ED25519_SIGNATURE_BYTES);
     }
 
     #[test]
@@ -115,7 +140,7 @@ mod tests {
         let frame = SignatureFrame::try_new(&bytes, &mut offset).unwrap();
         assert_eq!(frame.num_signatures, 1);
         assert_eq!(frame.offset, 2);
-        assert_eq!(offset, 2 + core::mem::size_of::<Signature>());
+        assert_eq!(offset, 2 + ED25519_SIGNATURE_BYTES);
     }
 
     #[test]

@@ -3,6 +3,23 @@ use crate::{
     result::{Result, TransactionViewError},
 };
 
+/// TxV1 config mask bit for the transaction-wide signature scheme ID (u32 LE).
+const SIGNATURE_SCHEME_BIT: u8 = 5;
+
+/// Signature encoding shared by all signers of a transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignatureScheme {
+    Ed25519,
+    /// Falcon-512 signatures for the transaction's existing 32-byte addresses.
+    Falcon512Mapped,
+    /// Inline Falcon-512 public key and signature pairs.
+    Falcon512Native,
+    /// ML-DSA-44 signatures for the transaction's existing 32-byte addresses.
+    MlDsa44Mapped,
+    /// Inline ML-DSA-44 public key and signature pairs.
+    MlDsa44Native,
+}
+
 /// Metadata for accessing the tx-v1 transaction config section.
 ///
 /// This frame is a permanent part of `MessageFrame`, but it is only
@@ -17,7 +34,7 @@ use crate::{
 /// Notes:
 /// - `mask_offset == 0` is reserved to mean "not applicable" (legacy/v0).
 /// - Parsed tx-v1 config frames should always have `mask_offset != 0`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TransactionConfigFrame {
     /// Offset of the 4-byte TransactionConfigMask.
     ///
@@ -31,6 +48,8 @@ pub(crate) struct TransactionConfigFrame {
     ///
     /// `0` means "not applicable" (legacy/v0)
     pub(crate) values_offset: u16,
+
+    pub(crate) signature_scheme: SignatureScheme,
 }
 
 #[allow(dead_code)]
@@ -45,6 +64,7 @@ impl TransactionConfigFrame {
             mask_offset: 0,
             mask: 0,
             values_offset: 0,
+            signature_scheme: SignatureScheme::Ed25519,
         }
     }
 
@@ -75,11 +95,25 @@ impl TransactionConfigFrame {
         // advance offset
         advance_offset_for_array::<u32>(bytes, offset, num_values as u16)?;
 
-        Ok(Self {
+        let mut frame = Self {
             mask_offset,
             mask,
             values_offset,
-        })
+            signature_scheme: SignatureScheme::Ed25519,
+        };
+        let scheme_id = frame.word_offset(SIGNATURE_SCHEME_BIT).map(|offset| {
+            // SAFETY: The bounds of all config words were checked above.
+            u32::from_le(unsafe { unchecked_copy_value(bytes, offset) })
+        });
+        frame.signature_scheme = match scheme_id {
+            None => SignatureScheme::Ed25519,
+            Some(1) => SignatureScheme::Falcon512Mapped,
+            Some(2) => SignatureScheme::Falcon512Native,
+            Some(3) => SignatureScheme::MlDsa44Mapped,
+            Some(4) => SignatureScheme::MlDsa44Native,
+            _ => return Err(TransactionViewError::SanitizeError),
+        };
+        Ok(frame)
     }
 
     /// Validate mask semantics.
@@ -89,7 +123,7 @@ impl TransactionConfigFrame {
     /// so they must either both be set or both be clear.
     #[inline(always)]
     fn sanitize_mask(mask: u32) -> Result<()> {
-        const ALLOWED_TRANSACTION_CONFIG_MASK: u32 = 0b1_1111;
+        const ALLOWED_TRANSACTION_CONFIG_MASK: u32 = 0b11_1111;
 
         // Reject unknown / reserved bits
         if mask & !ALLOWED_TRANSACTION_CONFIG_MASK != 0 {
@@ -146,6 +180,12 @@ pub struct TransactionConfigView<'a> {
 }
 
 impl<'a> TransactionConfigView<'a> {
+    /// Return the signature scheme, defaulting to Ed25519 when the word is absent.
+    #[inline]
+    pub fn signature_scheme(&self) -> SignatureScheme {
+        self.transaction_config_frame.signature_scheme
+    }
+
     #[inline(always)]
     pub fn priority_fee_lamports(&self) -> Option<u64> {
         // bit 0 and 1 have been sanitized to be in same state,
@@ -304,10 +344,38 @@ mod tests {
     }
 
     #[test]
-    fn test_unknown_bits_rejected() {
-        // Single unknown bit (bit 5)
+    fn test_signature_scheme_word_rejected() {
+        let mask = (1 << 4) | (1 << 5);
+        let mut bytes = vec![0];
+        let mask_offset = bytes.len();
+        bytes.extend_from_slice(&u32le(mask));
+        let values_offset = bytes.len();
+        bytes.extend_from_slice(&u32le(32 * 1024)); // Heap size
+
+        let mut offset = values_offset;
         assert_eq!(
-            TransactionConfigFrame::sanitize_mask(0b10_0000),
+            TransactionConfigFrame::try_new(&bytes, mask_offset, mask, &mut offset),
+            Err(TransactionViewError::ParseError)
+        );
+
+        let scheme_offset = bytes.len();
+        bytes.extend_from_slice(&[0; 4]);
+        for id in [0, 5, u32::MAX] {
+            bytes[scheme_offset..].copy_from_slice(&u32le(id));
+            let mut offset = values_offset;
+            assert_eq!(
+                TransactionConfigFrame::try_new(&bytes, mask_offset, mask, &mut offset),
+                Err(TransactionViewError::SanitizeError)
+            );
+            assert_eq!(offset, bytes.len());
+        }
+    }
+
+    #[test]
+    fn test_unknown_bits_rejected() {
+        // Single unknown bit (bit 6)
+        assert_eq!(
+            TransactionConfigFrame::sanitize_mask(1 << 6),
             Err(TransactionViewError::SanitizeError)
         );
         // Multiple unknown bits

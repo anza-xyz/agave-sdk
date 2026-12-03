@@ -1,11 +1,8 @@
-use {
-    crate::{
-        bytes::{advance_offset_for_array, checked_offset},
-        message_frame::MessageFrame,
-        result::{Result, TransactionViewError},
-        signature_frame::SignatureFrame,
-    },
-    solana_signature::Signature,
+use crate::{
+    bytes::checked_offset,
+    message_frame::MessageFrame,
+    result::{Result, TransactionViewError},
+    signature_frame::SignatureFrame,
 };
 
 #[derive(Debug, Clone)]
@@ -59,12 +56,14 @@ impl TransactionFrame {
         // signatures follow the message, one per required signature
         let num_signatures = message.num_required_signatures();
         let mut offset = usize::from(message.end_offset());
-        advance_offset_for_array::<Signature>(bytes, &mut offset, u16::from(num_signatures))?;
+        let signature = SignatureFrame::try_new_with_scheme(
+            bytes,
+            &mut offset,
+            num_signatures,
+            message.transaction_config_frame().signature_scheme,
+        )?;
         Ok(Self {
-            signature: SignatureFrame {
-                num_signatures,
-                offset: message.end_offset(),
-            },
+            signature,
             message,
             data_len: checked_offset(offset)?,
         })
@@ -404,8 +403,8 @@ mod tests {
 
         // SAFETY: `bytes` is the same slice used to create `frame`.
         unsafe {
-            let signatures = frame.signature.signatures(&bytes);
-            assert_eq!(signatures, &tx.signatures);
+            let signatures = frame.signature.signature_bytes(&bytes);
+            assert_eq!(signatures, &[*tx.signatures[0].as_array()]);
 
             let static_account_keys = frame.message.static_account_keys(&bytes);
             assert_eq!(static_account_keys, tx.message.static_account_keys());

@@ -5,12 +5,12 @@ use {
             optimized_read_compressed_u16, read_byte, read_slice_data, read_type,
         },
         result::{Result, TransactionViewError},
+        signature_frame::ED25519_SIGNATURE_BYTES,
     },
     core::fmt::{Debug, Formatter},
     solana_hash::Hash,
     solana_packet::PACKET_DATA_SIZE,
     solana_pubkey::Pubkey,
-    solana_signature::Signature,
     solana_svm_transaction::message_address_table_lookup::SVMMessageAddressTableLookup,
 };
 
@@ -35,7 +35,7 @@ const MIN_SIZED_ATL: usize = {
 // 7. 1 byte for the number of ATLS
 const MIN_SIZED_PACKET_WITH_ATLS: usize = {
     1 // signatures count
-    + core::mem::size_of::<Signature>() // signature
+    + ED25519_SIGNATURE_BYTES // signature
     + 1 // message prefix
     + 3 // message header
     + 1 // static account keys count
