@@ -56,7 +56,12 @@ impl TransactionFrame {
         // signatures follow the message, one per required signature
         let num_signatures = message.num_required_signatures();
         let mut offset = usize::from(message.end_offset());
-        let signature = SignatureFrame::try_new_ed25519(bytes, &mut offset, num_signatures)?;
+        let signature = SignatureFrame::try_new_with_scheme(
+            bytes,
+            &mut offset,
+            num_signatures,
+            message.transaction_config_frame().signature_scheme,
+        )?;
         Ok(Self {
             signature,
             message,
@@ -398,7 +403,7 @@ mod tests {
 
         // SAFETY: `bytes` is the same slice used to create `frame`.
         unsafe {
-            let signatures = frame.signature.ed25519_signature_bytes(&bytes);
+            let signatures = frame.signature.signature_bytes(&bytes);
             assert_eq!(signatures, &[*tx.signatures[0].as_array()]);
 
             let static_account_keys = frame.message.static_account_keys(&bytes);

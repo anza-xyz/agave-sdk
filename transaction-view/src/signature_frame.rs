@@ -1,9 +1,11 @@
 use crate::{
     bytes::{advance_offset_for_array, checked_offset, read_byte},
     result::{Result, TransactionViewError},
+    transaction_config_view::SignatureScheme,
 };
 
 pub(crate) const ED25519_SIGNATURE_BYTES: usize = 64;
+pub(crate) const FALCON512_SIGNATURE_BYTES: usize = 666;
 
 /// Metadata for accessing transaction-level signatures in a transaction view.
 #[derive(Debug, Clone)]
@@ -26,21 +28,26 @@ impl SignatureFrame {
             return Err(TransactionViewError::ParseError);
         }
 
-        Self::try_new_ed25519(bytes, offset, num_signatures)
+        Self::try_new_with_scheme(bytes, offset, num_signatures, SignatureScheme::Ed25519)
     }
 
     #[inline]
-    pub(crate) fn try_new_ed25519(
+    pub(crate) fn try_new_with_scheme(
         bytes: &[u8],
         offset: &mut usize,
         num_signatures: u8,
+        scheme: SignatureScheme,
     ) -> Result<Self> {
         let signature_offset = checked_offset(*offset)?;
-        advance_offset_for_array::<[u8; ED25519_SIGNATURE_BYTES]>(
-            bytes,
-            offset,
-            u16::from(num_signatures),
-        )?;
+        let count = u16::from(num_signatures);
+        match scheme {
+            SignatureScheme::Ed25519 => {
+                advance_offset_for_array::<[u8; ED25519_SIGNATURE_BYTES]>(bytes, offset, count)?;
+            }
+            SignatureScheme::Falcon512Mapped => {
+                advance_offset_for_array::<[u8; FALCON512_SIGNATURE_BYTES]>(bytes, offset, count)?;
+            }
+        }
 
         Ok(Self {
             num_signatures,
@@ -48,15 +55,16 @@ impl SignatureFrame {
         })
     }
 
-    /// Return the validated range as a slice of Ed25519 signature bytes.
+    /// Return the validated range as a slice of fixed-size signatures.
     ///
     /// # Safety
-    /// `bytes` must be the same buffer used to parse this frame.
+    /// `bytes` must be the same buffer used to parse this frame, and `N` must
+    /// match the signature width of the scheme used to parse it.
     #[inline]
-    pub(crate) unsafe fn ed25519_signature_bytes<'a>(
+    pub(crate) unsafe fn signature_bytes<'a, const N: usize>(
         &self,
         bytes: &'a [u8],
-    ) -> &'a [[u8; ED25519_SIGNATURE_BYTES]] {
+    ) -> &'a [[u8; N]] {
         // SAFETY: The parser checked the full range. Byte arrays have alignment
         // one and every bit pattern is valid.
         unsafe {

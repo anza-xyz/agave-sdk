@@ -6,6 +6,14 @@ use crate::{
 /// TxV1 config mask bit for the transaction-wide signature scheme ID (u32 LE).
 const SIGNATURE_SCHEME_BIT: u8 = 5;
 
+/// Signature encoding shared by all signers of a transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignatureScheme {
+    Ed25519,
+    /// Falcon-512 signatures for the transaction's existing 32-byte addresses.
+    Falcon512Mapped,
+}
+
 /// Metadata for accessing the tx-v1 transaction config section.
 ///
 /// This frame is a permanent part of `MessageFrame`, but it is only
@@ -20,7 +28,7 @@ const SIGNATURE_SCHEME_BIT: u8 = 5;
 /// Notes:
 /// - `mask_offset == 0` is reserved to mean "not applicable" (legacy/v0).
 /// - Parsed tx-v1 config frames should always have `mask_offset != 0`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TransactionConfigFrame {
     /// Offset of the 4-byte TransactionConfigMask.
     ///
@@ -34,6 +42,8 @@ pub(crate) struct TransactionConfigFrame {
     ///
     /// `0` means "not applicable" (legacy/v0)
     pub(crate) values_offset: u16,
+
+    pub(crate) signature_scheme: SignatureScheme,
 }
 
 #[allow(dead_code)]
@@ -48,6 +58,7 @@ impl TransactionConfigFrame {
             mask_offset: 0,
             mask: 0,
             values_offset: 0,
+            signature_scheme: SignatureScheme::Ed25519,
         }
     }
 
@@ -78,20 +89,22 @@ impl TransactionConfigFrame {
         // advance offset
         advance_offset_for_array::<u32>(bytes, offset, num_values as u16)?;
 
-        let frame = Self {
+        let mut frame = Self {
             mask_offset,
             mask,
             values_offset,
+            signature_scheme: SignatureScheme::Ed25519,
         };
         let scheme_id = frame.word_offset(SIGNATURE_SCHEME_BIT).map(|offset| {
             // SAFETY: The bounds of all config words were checked above.
             u32::from_le(unsafe { unchecked_copy_value(bytes, offset) })
         });
-        match scheme_id {
-            None => Ok(frame),
-            // No explicit scheme IDs are assigned yet.
-            _ => Err(TransactionViewError::SanitizeError),
-        }
+        frame.signature_scheme = match scheme_id {
+            None => SignatureScheme::Ed25519,
+            Some(1) => SignatureScheme::Falcon512Mapped,
+            _ => return Err(TransactionViewError::SanitizeError),
+        };
+        Ok(frame)
     }
 
     /// Validate mask semantics.
@@ -158,6 +171,12 @@ pub struct TransactionConfigView<'a> {
 }
 
 impl<'a> TransactionConfigView<'a> {
+    /// Return the signature scheme, defaulting to Ed25519 when the word is absent.
+    #[inline]
+    pub fn signature_scheme(&self) -> SignatureScheme {
+        self.transaction_config_frame.signature_scheme
+    }
+
     #[inline(always)]
     pub fn priority_fee_lamports(&self) -> Option<u64> {
         // bit 0 and 1 have been sanitized to be in same state,
@@ -332,7 +351,7 @@ mod tests {
 
         let scheme_offset = bytes.len();
         bytes.extend_from_slice(&[0; 4]);
-        for id in [0, 1, u32::MAX] {
+        for id in [0, 2, u32::MAX] {
             bytes[scheme_offset..].copy_from_slice(&u32le(id));
             let mut offset = values_offset;
             assert_eq!(
