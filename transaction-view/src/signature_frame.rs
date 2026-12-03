@@ -6,6 +6,9 @@ use crate::{
 
 pub(crate) const ED25519_SIGNATURE_BYTES: usize = 64;
 pub(crate) const FALCON512_SIGNATURE_BYTES: usize = 666;
+pub(crate) const FALCON512_PUBLIC_KEY_BYTES: usize = 897;
+pub(crate) const FALCON512_NATIVE_ENTRY_BYTES: usize =
+    FALCON512_PUBLIC_KEY_BYTES + FALCON512_SIGNATURE_BYTES;
 
 /// Metadata for accessing transaction-level signatures in a transaction view.
 #[derive(Debug, Clone)]
@@ -46,6 +49,11 @@ impl SignatureFrame {
             }
             SignatureScheme::Falcon512Mapped => {
                 advance_offset_for_array::<[u8; FALCON512_SIGNATURE_BYTES]>(bytes, offset, count)?;
+            }
+            SignatureScheme::Falcon512Native => {
+                advance_offset_for_array::<[u8; FALCON512_NATIVE_ENTRY_BYTES]>(
+                    bytes, offset, count,
+                )?;
             }
         }
 

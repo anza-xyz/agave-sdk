@@ -6,7 +6,10 @@ use {
         message_view::MessageViewRef,
         result::Result,
         sanitize::sanitize,
-        signature_frame::{ED25519_SIGNATURE_BYTES, FALCON512_SIGNATURE_BYTES},
+        signature_frame::{
+            ED25519_SIGNATURE_BYTES, FALCON512_NATIVE_ENTRY_BYTES, FALCON512_PUBLIC_KEY_BYTES,
+            FALCON512_SIGNATURE_BYTES,
+        },
         transaction_config_view::{SignatureScheme, TransactionConfigView},
         transaction_frame::TransactionFrame,
         transaction_version::TransactionVersion,
@@ -25,8 +28,8 @@ use {
 pub type UnsanitizedTransactionView<D> = TransactionView<false, D>;
 /// A structurally sanitized transaction view.
 ///
-/// For Falcon-512-Mapped, use [`TransactionView::signatures_view`]. The SDK
-/// signature accessors on [`SVMStaticTransaction`] panic for that scheme.
+/// For Falcon-512, use [`TransactionView::signatures_view`]. The SDK
+/// signature accessors on [`SVMStaticTransaction`] panic for these schemes.
 pub type SanitizedTransactionView<D> = TransactionView<true, D>;
 
 /// The signatures of a transaction, grouped by their shared scheme.
@@ -34,6 +37,7 @@ pub type SanitizedTransactionView<D> = TransactionView<true, D>;
 pub enum SignaturesView<'a> {
     Ed25519(Ed25519Signatures<'a>),
     Falcon512Mapped(Falcon512MappedSignatures<'a>),
+    Falcon512Native(Falcon512NativeSignatures<'a>),
 }
 
 /// A borrowed view of the transaction's Ed25519 signatures.
@@ -77,6 +81,46 @@ impl<'a> Falcon512MappedSignatures<'a> {
         &self,
     ) -> impl ExactSizeIterator<Item = &'a [u8; FALCON512_SIGNATURE_BYTES]> + use<'a> {
         self.signatures.iter()
+    }
+}
+
+/// The Falcon-512 public key and padded signature for one signer.
+#[derive(Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct Falcon512Pair {
+    pub public_key: [u8; FALCON512_PUBLIC_KEY_BYTES],
+    pub signature: [u8; FALCON512_SIGNATURE_BYTES],
+}
+
+/// A borrowed view of the transaction's inline Falcon-512 signer entries.
+#[derive(Clone, Copy, Debug)]
+pub struct Falcon512NativeSignatures<'a> {
+    entries: &'a [Falcon512Pair],
+}
+
+impl<'a> Falcon512NativeSignatures<'a> {
+    #[inline]
+    fn from_bytes(bytes: &'a [[u8; FALCON512_NATIVE_ENTRY_BYTES]]) -> Self {
+        const _: () =
+            assert!(core::mem::size_of::<Falcon512Pair>() == FALCON512_NATIVE_ENTRY_BYTES);
+        const _: () = assert!(core::mem::align_of::<Falcon512Pair>() == 1);
+
+        // SAFETY: Falcon512Pair has two inline byte arrays in wire order with
+        // no padding or additional validity requirements.
+        let entries = unsafe { core::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len()) };
+        Self { entries }
+    }
+
+    /// Return the signer entry at a zero-based index in wire order.
+    #[inline]
+    pub fn get(&self, index: usize) -> Option<&'a Falcon512Pair> {
+        self.entries.get(index)
+    }
+
+    /// Iterate over signer entries in wire order.
+    #[inline]
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &'a Falcon512Pair> + use<'a> {
+        self.entries.iter()
     }
 }
 
@@ -229,6 +273,9 @@ impl<const SANITIZED: bool, D: AsRef<[u8]>> TransactionView<SANITIZED, D> {
                         signatures: frame.signature_bytes(bytes),
                     })
                 }
+                SignatureScheme::Falcon512Native => SignaturesView::Falcon512Native(
+                    Falcon512NativeSignatures::from_bytes(frame.signature_bytes(bytes)),
+                ),
             }
         }
     }
@@ -446,7 +493,7 @@ impl<D: AsRef<[u8]>> SVMStaticTransaction for TransactionView<true, D> {
 
         let signatures = match self.signatures_view() {
             SignaturesView::Ed25519(view) => view.signatures,
-            SignaturesView::Falcon512Mapped(_) => {
+            SignaturesView::Falcon512Mapped(_) | SignaturesView::Falcon512Native(_) => {
                 todo!("expose scheme-aware signature views through SVMStaticTransaction")
             }
         };
@@ -677,7 +724,9 @@ mod tests {
                 assert_eq!(signatures.get(0), Some(tx.signatures[0].as_array()));
                 assert_eq!(signatures.get(1), None);
             }
-            SignaturesView::Falcon512Mapped(_) => panic!("expected Ed25519 signatures"),
+            SignaturesView::Falcon512Mapped(_) | SignaturesView::Falcon512Native(_) => {
+                panic!("expected Ed25519 signatures")
+            }
         }
         let sanitized = SanitizedTransactionView::try_new_sanitized(bytes.as_slice()).unwrap();
         assert_eq!(SVMStaticTransaction::signatures(&sanitized), &tx.signatures);
@@ -690,10 +739,7 @@ mod tests {
         assert_eq!(instructions[0].data, &[1, 2, 3, 4]);
     }
 
-    #[test]
-    fn test_v1_falcon512_mapped_signatures() {
-        use crate::result::TransactionViewError;
-
+    fn v1_falcon512_message(scheme_id: u32) -> (Vec<u8>, [Pubkey; 2]) {
         let mut message = vec![v1::V1_PREFIX, 2, 0, 0];
         message.extend_from_slice(&((1u32 << 4) | (1 << 5)).to_le_bytes());
         message.extend_from_slice(&[0; 32]); // Lifetime specifier
@@ -706,8 +752,15 @@ mod tests {
             message.extend_from_slice(address.as_ref());
         }
         message.extend_from_slice(&(32 * 1024u32).to_le_bytes()); // Heap size
-        message.extend_from_slice(&1u32.to_le_bytes()); // Falcon-512-Mapped
+        message.extend_from_slice(&scheme_id.to_le_bytes());
+        (message, addresses)
+    }
 
+    #[test]
+    fn test_v1_falcon512_mapped_signatures() {
+        use crate::result::TransactionViewError;
+
+        let (message, addresses) = v1_falcon512_message(1);
         let signatures = [[5; 666], [6; 666]];
         let mut bytes = message.clone();
         bytes.extend_from_slice(signatures.as_flattened());
@@ -724,7 +777,9 @@ mod tests {
                 assert_eq!(parsed.get(1), Some(&signatures[1]));
                 assert_eq!(parsed.get(2), None);
             }
-            SignaturesView::Ed25519(_) => panic!("expected Falcon-512-Mapped signatures"),
+            SignaturesView::Ed25519(_) | SignaturesView::Falcon512Native(_) => {
+                panic!("expected Falcon-512-Mapped signatures")
+            }
         }
         let len = bytes.len();
         assert_eq!(
@@ -738,6 +793,56 @@ mod tests {
         );
         let (view, consumed) =
             UnsanitizedTransactionView::try_new_unsanitized_from_prefix(bytes.as_slice()).unwrap();
+        assert_eq!(consumed, len);
+        assert_eq!(view.data(), &bytes[..len]);
+    }
+
+    #[test]
+    fn test_v1_falcon512_native_signatures() {
+        use crate::result::TransactionViewError;
+
+        let (message, addresses) = v1_falcon512_message(2);
+        let public_keys = [[5; 897], [6; 897]];
+        let signatures = [[7; 666], [8; 666]];
+        let mut bytes = message.clone();
+        for (key, signature) in public_keys.iter().zip(&signatures) {
+            bytes.extend_from_slice(key);
+            bytes.extend_from_slice(signature);
+        }
+
+        let view = SanitizedTransactionView::try_new_sanitized(bytes.as_slice()).unwrap();
+        assert_eq!(view.message_data(), message);
+        assert_eq!(view.static_account_keys(), &addresses);
+        assert_eq!(view.num_signatures(), 2);
+        assert_eq!(
+            view.transaction_config().unwrap().signature_scheme(),
+            SignatureScheme::Falcon512Native
+        );
+        let SignaturesView::Falcon512Native(entries) = view.signatures_view() else {
+            panic!("expected Falcon-512-Native signer entries");
+        };
+        let expected = [
+            Falcon512Pair {
+                public_key: public_keys[0],
+                signature: signatures[0],
+            },
+            Falcon512Pair {
+                public_key: public_keys[1],
+                signature: signatures[1],
+            },
+        ];
+        assert!(entries.iter().eq(&expected));
+        assert_eq!(entries.get(1), Some(&expected[1]));
+        assert_eq!(entries.get(2), None);
+        assert_eq!(
+            UnsanitizedTransactionView::try_new_unsanitized(&bytes[..bytes.len() - 1]).unwrap_err(),
+            TransactionViewError::ParseError
+        );
+
+        let len = bytes.len();
+        bytes.push(0);
+        let (view, consumed) =
+            SanitizedTransactionView::try_new_sanitized_from_prefix(bytes.as_slice()).unwrap();
         assert_eq!(consumed, len);
         assert_eq!(view.data(), &bytes[..len]);
     }
@@ -811,7 +916,9 @@ mod tests {
         assert!(matches!(view.version(), TransactionVersion::V1));
         match view.signatures_view() {
             SignaturesView::Ed25519(signatures) => assert_eq!(signatures.iter().len(), 1),
-            SignaturesView::Falcon512Mapped(_) => panic!("expected Ed25519 signatures"),
+            SignaturesView::Falcon512Mapped(_) | SignaturesView::Falcon512Native(_) => {
+                panic!("expected Ed25519 signatures")
+            }
         }
     }
 

@@ -12,6 +12,8 @@ pub enum SignatureScheme {
     Ed25519,
     /// Falcon-512 signatures for the transaction's existing 32-byte addresses.
     Falcon512Mapped,
+    /// Inline Falcon-512 public key and signature pairs.
+    Falcon512Native,
 }
 
 /// Metadata for accessing the tx-v1 transaction config section.
@@ -102,6 +104,7 @@ impl TransactionConfigFrame {
         frame.signature_scheme = match scheme_id {
             None => SignatureScheme::Ed25519,
             Some(1) => SignatureScheme::Falcon512Mapped,
+            Some(2) => SignatureScheme::Falcon512Native,
             _ => return Err(TransactionViewError::SanitizeError),
         };
         Ok(frame)
@@ -351,7 +354,7 @@ mod tests {
 
         let scheme_offset = bytes.len();
         bytes.extend_from_slice(&[0; 4]);
-        for id in [0, 2, u32::MAX] {
+        for id in [0, 3, u32::MAX] {
             bytes[scheme_offset..].copy_from_slice(&u32le(id));
             let mut offset = values_offset;
             assert_eq!(
