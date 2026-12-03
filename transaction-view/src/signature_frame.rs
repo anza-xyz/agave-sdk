@@ -10,6 +10,9 @@ pub(crate) const FALCON512_PUBLIC_KEY_BYTES: usize = 897;
 pub(crate) const FALCON512_NATIVE_ENTRY_BYTES: usize =
     FALCON512_PUBLIC_KEY_BYTES + FALCON512_SIGNATURE_BYTES;
 pub(crate) const ML_DSA_44_SIGNATURE_BYTES: usize = 2420;
+pub(crate) const ML_DSA_44_PUBLIC_KEY_BYTES: usize = 1312;
+pub(crate) const ML_DSA_44_NATIVE_ENTRY_BYTES: usize =
+    ML_DSA_44_PUBLIC_KEY_BYTES + ML_DSA_44_SIGNATURE_BYTES;
 
 /// Metadata for accessing transaction-level signatures in a transaction view.
 #[derive(Debug, Clone)]
@@ -58,6 +61,11 @@ impl SignatureFrame {
             }
             SignatureScheme::MlDsa44Mapped => {
                 advance_offset_for_array::<[u8; ML_DSA_44_SIGNATURE_BYTES]>(bytes, offset, count)?;
+            }
+            SignatureScheme::MlDsa44Native => {
+                advance_offset_for_array::<[u8; ML_DSA_44_NATIVE_ENTRY_BYTES]>(
+                    bytes, offset, count,
+                )?;
             }
         }
 

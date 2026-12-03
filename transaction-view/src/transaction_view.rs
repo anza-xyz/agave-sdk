@@ -8,7 +8,8 @@ use {
         sanitize::sanitize,
         signature_frame::{
             ED25519_SIGNATURE_BYTES, FALCON512_NATIVE_ENTRY_BYTES, FALCON512_PUBLIC_KEY_BYTES,
-            FALCON512_SIGNATURE_BYTES, ML_DSA_44_SIGNATURE_BYTES,
+            FALCON512_SIGNATURE_BYTES, ML_DSA_44_NATIVE_ENTRY_BYTES, ML_DSA_44_PUBLIC_KEY_BYTES,
+            ML_DSA_44_SIGNATURE_BYTES,
         },
         transaction_config_view::{SignatureScheme, TransactionConfigView},
         transaction_frame::TransactionFrame,
@@ -39,6 +40,7 @@ pub enum SignaturesView<'a> {
     Falcon512Mapped(Falcon512MappedSignatures<'a>),
     Falcon512Native(Falcon512NativeSignatures<'a>),
     MlDsa44Mapped(MlDsa44MappedSignatures<'a>),
+    MlDsa44Native(MlDsa44NativeSignatures<'a>),
 }
 
 /// A borrowed view of the transaction's Ed25519 signatures.
@@ -144,6 +146,45 @@ impl<'a> MlDsa44MappedSignatures<'a> {
         &self,
     ) -> impl ExactSizeIterator<Item = &'a [u8; ML_DSA_44_SIGNATURE_BYTES]> + use<'a> {
         self.signatures.iter()
+    }
+}
+
+/// The ML-DSA-44 public key and signature for one signer.
+#[derive(Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct MlDsa44Pair {
+    pub public_key: [u8; ML_DSA_44_PUBLIC_KEY_BYTES],
+    pub signature: [u8; ML_DSA_44_SIGNATURE_BYTES],
+}
+
+/// A borrowed view of the transaction's inline ML-DSA-44 signer entries.
+#[derive(Clone, Copy, Debug)]
+pub struct MlDsa44NativeSignatures<'a> {
+    entries: &'a [MlDsa44Pair],
+}
+
+impl<'a> MlDsa44NativeSignatures<'a> {
+    #[inline]
+    fn from_bytes(bytes: &'a [[u8; ML_DSA_44_NATIVE_ENTRY_BYTES]]) -> Self {
+        const _: () = assert!(core::mem::size_of::<MlDsa44Pair>() == ML_DSA_44_NATIVE_ENTRY_BYTES);
+        const _: () = assert!(core::mem::align_of::<MlDsa44Pair>() == 1);
+
+        // SAFETY: MlDsa44Pair has two inline byte arrays in wire order with
+        // no padding or additional validity requirements.
+        let entries = unsafe { core::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len()) };
+        Self { entries }
+    }
+
+    /// Return the signer entry at a zero-based index in wire order.
+    #[inline]
+    pub fn get(&self, index: usize) -> Option<&'a MlDsa44Pair> {
+        self.entries.get(index)
+    }
+
+    /// Iterate over signer entries in wire order.
+    #[inline]
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &'a MlDsa44Pair> + use<'a> {
+        self.entries.iter()
     }
 }
 
@@ -304,6 +345,9 @@ impl<const SANITIZED: bool, D: AsRef<[u8]>> TransactionView<SANITIZED, D> {
                         signatures: frame.signature_bytes(bytes),
                     })
                 }
+                SignatureScheme::MlDsa44Native => SignaturesView::MlDsa44Native(
+                    MlDsa44NativeSignatures::from_bytes(frame.signature_bytes(bytes)),
+                ),
             }
         }
     }
@@ -523,7 +567,8 @@ impl<D: AsRef<[u8]>> SVMStaticTransaction for TransactionView<true, D> {
             SignaturesView::Ed25519(view) => view.signatures,
             SignaturesView::Falcon512Mapped(_)
             | SignaturesView::Falcon512Native(_)
-            | SignaturesView::MlDsa44Mapped(_) => {
+            | SignaturesView::MlDsa44Mapped(_)
+            | SignaturesView::MlDsa44Native(_) => {
                 todo!("expose scheme-aware signature views through SVMStaticTransaction")
             }
         };
@@ -756,7 +801,8 @@ mod tests {
             }
             SignaturesView::Falcon512Mapped(_)
             | SignaturesView::Falcon512Native(_)
-            | SignaturesView::MlDsa44Mapped(_) => {
+            | SignaturesView::MlDsa44Mapped(_)
+            | SignaturesView::MlDsa44Native(_) => {
                 panic!("expected Ed25519 signatures")
             }
         }
@@ -813,7 +859,8 @@ mod tests {
             }
             SignaturesView::Ed25519(_)
             | SignaturesView::Falcon512Native(_)
-            | SignaturesView::MlDsa44Mapped(_) => {
+            | SignaturesView::MlDsa44Mapped(_)
+            | SignaturesView::MlDsa44Native(_) => {
                 panic!("expected Falcon-512-Mapped signatures")
             }
         }
@@ -921,6 +968,40 @@ mod tests {
     }
 
     #[test]
+    fn test_v1_ml_dsa_44_native_signatures() {
+        use crate::result::TransactionViewError;
+
+        let addresses = &SIGNER_ADDRESSES[..1];
+        let message = v1_signature_scheme_message(4, addresses);
+        let expected = MlDsa44Pair {
+            public_key: [5; 1312],
+            signature: [6; 2420],
+        };
+        let mut bytes = message.clone();
+        bytes.extend_from_slice(&expected.public_key);
+        bytes.extend_from_slice(&expected.signature);
+
+        let view = SanitizedTransactionView::try_new_sanitized(bytes.as_slice()).unwrap();
+        assert_eq!(view.message_data(), message);
+        assert_eq!(view.static_account_keys(), addresses);
+        assert_eq!(view.num_signatures(), 1);
+        assert_eq!(
+            view.transaction_config().unwrap().signature_scheme(),
+            SignatureScheme::MlDsa44Native
+        );
+        let SignaturesView::MlDsa44Native(entries) = view.signatures_view() else {
+            panic!("expected ML-DSA-44-Native signer entries");
+        };
+        assert!(entries.iter().eq([&expected]));
+        assert_eq!(entries.get(0), Some(&expected));
+        assert_eq!(entries.get(1), None);
+        assert_eq!(
+            UnsanitizedTransactionView::try_new_unsanitized(&bytes[..bytes.len() - 1]).unwrap_err(),
+            TransactionViewError::ParseError
+        );
+    }
+
+    #[test]
     fn test_set_recent_blockhash() {
         for mut tx in [multiple_transfers(), simple_v1_transaction()] {
             let bytes = wincode::serialize(&tx).unwrap();
@@ -991,7 +1072,8 @@ mod tests {
             SignaturesView::Ed25519(signatures) => assert_eq!(signatures.iter().len(), 1),
             SignaturesView::Falcon512Mapped(_)
             | SignaturesView::Falcon512Native(_)
-            | SignaturesView::MlDsa44Mapped(_) => {
+            | SignaturesView::MlDsa44Mapped(_)
+            | SignaturesView::MlDsa44Native(_) => {
                 panic!("expected Ed25519 signatures")
             }
         }
