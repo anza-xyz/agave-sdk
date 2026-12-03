@@ -3,6 +3,9 @@ use crate::{
     result::{Result, TransactionViewError},
 };
 
+/// TxV1 config mask bit for the transaction-wide signature scheme ID (u32 LE).
+const SIGNATURE_SCHEME_BIT: u8 = 5;
+
 /// Metadata for accessing the tx-v1 transaction config section.
 ///
 /// This frame is a permanent part of `MessageFrame`, but it is only
@@ -75,11 +78,20 @@ impl TransactionConfigFrame {
         // advance offset
         advance_offset_for_array::<u32>(bytes, offset, num_values as u16)?;
 
-        Ok(Self {
+        let frame = Self {
             mask_offset,
             mask,
             values_offset,
-        })
+        };
+        let scheme_id = frame.word_offset(SIGNATURE_SCHEME_BIT).map(|offset| {
+            // SAFETY: The bounds of all config words were checked above.
+            u32::from_le(unsafe { unchecked_copy_value(bytes, offset) })
+        });
+        match scheme_id {
+            None => Ok(frame),
+            // No explicit scheme IDs are assigned yet.
+            _ => Err(TransactionViewError::SanitizeError),
+        }
     }
 
     /// Validate mask semantics.
@@ -89,7 +101,7 @@ impl TransactionConfigFrame {
     /// so they must either both be set or both be clear.
     #[inline(always)]
     fn sanitize_mask(mask: u32) -> Result<()> {
-        const ALLOWED_TRANSACTION_CONFIG_MASK: u32 = 0b1_1111;
+        const ALLOWED_TRANSACTION_CONFIG_MASK: u32 = 0b11_1111;
 
         // Reject unknown / reserved bits
         if mask & !ALLOWED_TRANSACTION_CONFIG_MASK != 0 {
@@ -304,10 +316,38 @@ mod tests {
     }
 
     #[test]
-    fn test_unknown_bits_rejected() {
-        // Single unknown bit (bit 5)
+    fn test_signature_scheme_word_rejected() {
+        let mask = (1 << 4) | (1 << 5);
+        let mut bytes = vec![0];
+        let mask_offset = bytes.len();
+        bytes.extend_from_slice(&u32le(mask));
+        let values_offset = bytes.len();
+        bytes.extend_from_slice(&u32le(32 * 1024)); // Heap size
+
+        let mut offset = values_offset;
         assert_eq!(
-            TransactionConfigFrame::sanitize_mask(0b10_0000),
+            TransactionConfigFrame::try_new(&bytes, mask_offset, mask, &mut offset),
+            Err(TransactionViewError::ParseError)
+        );
+
+        let scheme_offset = bytes.len();
+        bytes.extend_from_slice(&[0; 4]);
+        for id in [0, 1, u32::MAX] {
+            bytes[scheme_offset..].copy_from_slice(&u32le(id));
+            let mut offset = values_offset;
+            assert_eq!(
+                TransactionConfigFrame::try_new(&bytes, mask_offset, mask, &mut offset),
+                Err(TransactionViewError::SanitizeError)
+            );
+            assert_eq!(offset, bytes.len());
+        }
+    }
+
+    #[test]
+    fn test_unknown_bits_rejected() {
+        // Single unknown bit (bit 6)
+        assert_eq!(
+            TransactionConfigFrame::sanitize_mask(1 << 6),
             Err(TransactionViewError::SanitizeError)
         );
         // Multiple unknown bits
