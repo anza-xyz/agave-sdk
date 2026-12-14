@@ -92,6 +92,11 @@ impl<Mode> Subscriber<Mode> {
         self.backend.recv_timeout(timeout).map(StreamMessage::new)
     }
 
+    /// The slot to pass to [`AvailableStream::try_recover_typed`] if this subscriber dies.
+    pub fn slot_index(&self) -> usize {
+        self.backend.slot_index()
+    }
+
     /// Returns the [`LaneMetadata`] of every lane of the stream, including lanes
     /// that no publisher holds.
     pub fn lanes_metadata(&self) -> LanesMetadata {
@@ -222,22 +227,46 @@ impl AvailableStream {
     pub fn try_connect_typed<T: wincode_dynamic::SchemaDynamic>(
         self,
     ) -> Result<Subscriber<Typed<T>>, TryConnectTypedError> {
-        let expected_schema = T::schema();
-        let actual_schema = self.0.stream_schema();
-
-        if expected_schema != *actual_schema {
-            return Err(TryConnectTypedError::SchemaMismatch(Box::new(
-                SchemaMismatch {
-                    expected: expected_schema,
-                    actual: actual_schema.clone(),
-                },
-            )));
-        }
+        self.check_schema::<T>()
+            .map_err(TryConnectTypedError::SchemaMismatch)?;
 
         self.0
             .try_connect()
             .map(Subscriber::<Typed<T>>::new)
             .map_err(TryConnectTypedError::Connection)
+    }
+
+    /// Takes over the slot of a subscriber that died without being dropped, such as
+    /// one whose process was killed, and resumes where it stopped on each lane. A
+    /// message it was holding when it died is received again.
+    ///
+    /// # Safety
+    /// - `slot_index` is the [`Subscriber::slot_index`] of a dead subscriber of this
+    ///   stream, which is never used again.
+    /// - No other subscriber of this stream connects, drops or recovers concurrently.
+    pub unsafe fn try_recover_typed<T: wincode_dynamic::SchemaDynamic>(
+        self,
+        slot_index: usize,
+    ) -> Result<Subscriber<Typed<T>>, TryRecoverError> {
+        self.check_schema::<T>()
+            .map_err(TryRecoverError::SchemaMismatch)?;
+
+        // SAFETY: the caller upholds the requirements of this function.
+        unsafe { self.0.try_recover(slot_index) }.map(Subscriber::<Typed<T>>::new)
+    }
+
+    fn check_schema<T: wincode_dynamic::SchemaDynamic>(&self) -> Result<(), Box<SchemaMismatch>> {
+        let expected_schema = T::schema();
+        let actual_schema = self.0.stream_schema();
+
+        if expected_schema != *actual_schema {
+            return Err(Box::new(SchemaMismatch {
+                expected: expected_schema,
+                actual: actual_schema.clone(),
+            }));
+        }
+
+        Ok(())
     }
 }
 
@@ -261,6 +290,15 @@ pub enum TryConnectTypedError {
 
     #[error(transparent)]
     Connection(#[from] TryConnectError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TryRecoverError {
+    #[error("stream schema does not match the requested type")]
+    SchemaMismatch(Box<SchemaMismatch>),
+
+    #[error("the stream has no subscriber slot with the given index")]
+    InvalidSlotIndex,
 }
 
 #[derive(Debug)]
