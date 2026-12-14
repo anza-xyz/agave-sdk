@@ -50,3 +50,16 @@ fn recv_timeout_returns_already_published_message() {
 
     assert_eq!(received_event, TEST_EVENT);
 }
+
+#[test]
+fn payload_is_the_encoded_event() {
+    let test_context = TestContextBuilder::new()
+        .with_policy_enabling_all_streams()
+        .build();
+    let (mut publisher, mut subscriber) = test_context.create_stream_with_subscriber();
+    publisher.publish(&TEST_EVENT).unwrap();
+
+    let message = subscriber.try_recv().unwrap();
+
+    assert_eq!(message.payload(), wincode::serialize(&TEST_EVENT).unwrap());
+}
