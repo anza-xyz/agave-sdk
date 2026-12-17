@@ -1,4 +1,5 @@
 use crate::{
+    MAX_ACCOUNTS_PER_TRANSACTION,
     message_view::UnsanitizedMessageViewRef,
     result::{Result, TransactionViewError},
     transaction_version::TransactionVersion,
@@ -115,14 +116,14 @@ fn sanitize_required_signatures(view: UnsanitizedMessageViewRef<'_>) -> Result<(
 }
 
 /// Accounts (aka Addresses) Constraints:
-/// * legacy/v0: num_accounts <= 256 (u8 bound)
+/// * legacy/v0: num_accounts <= MAX_ACCOUNTS_PER_TRANSACTION (u8 bound)
 /// * No duplicate addresses
 #[inline]
 fn sanitize_account_access(view: UnsanitizedMessageViewRef<'_>) -> Result<()> {
     if matches!(
         view.version(),
         TransactionVersion::Legacy | TransactionVersion::V0
-    ) && total_number_of_accounts(view) > 256
+    ) && usize::from(total_number_of_accounts(view)) > MAX_ACCOUNTS_PER_TRANSACTION
     {
         return Err(TransactionViewError::SanitizeError);
     }
@@ -142,7 +143,8 @@ fn sanitize_account_access(view: UnsanitizedMessageViewRef<'_>) -> Result<()> {
 fn sanitize_instructions(view: UnsanitizedMessageViewRef<'_>) -> Result<()> {
     // already verified there is at least one static account.
     let max_program_id_index = view.num_static_account_keys().wrapping_sub(1);
-    // verified that there are no more than 256 accounts in `sanitize_account_access`
+    // verified that there are no more than MAX_ACCOUNTS_PER_TRANSACTION accounts
+    // in `sanitize_account_access`
     let max_account_index = total_number_of_accounts(view).wrapping_sub(1) as u8;
 
     for instruction in view.instructions_iter() {
