@@ -217,6 +217,8 @@ impl AvailableStream {
         })
     }
 
+    /// # Safety
+    /// See [`crate::subscriber::AvailableStream::try_recover_typed`].
     pub(crate) unsafe fn try_recover(
         self,
         _slot_index: usize,
