@@ -123,6 +123,11 @@ impl<Mode> std::fmt::Debug for StreamMessage<'_, Mode> {
 }
 
 impl<'a, Mode> StreamMessage<'a, Mode> {
+    /// The encoded event, followed by unspecified bytes up to the size of its queue cell.
+    pub fn payload(&self) -> &[u8] {
+        self.backend.payload()
+    }
+
     /// [`LaneMetadata`] of the lane this message was published on.
     pub fn lane_metadata(&self) -> LaneMetadata<'_> {
         LaneMetadata(self.backend.lane_metadata())
