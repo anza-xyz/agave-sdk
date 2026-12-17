@@ -888,6 +888,11 @@ pub trait GeyserPlugin: Any + Send + Sync + std::fmt::Debug {
     ///
     /// `bank_id` identifies the concrete bank instance associated with the block
     /// metadata.
+    ///
+    /// Block metadata can arrive before queued transaction or entry callbacks for
+    /// the same bank finish. Plugins reconstructing a block should mark it complete
+    /// only after processing `executed_transaction_count` transactions and
+    /// `entry_count` entries for that bank.
     #[allow(deprecated)]
     #[allow(unused_variables)]
     fn notify_block_metadata_for_bank(
