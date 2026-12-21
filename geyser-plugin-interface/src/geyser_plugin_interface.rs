@@ -324,12 +324,14 @@ pub struct ReplicaDeshredTransactionInfoV3<'a> {
     /// The versioned transaction.
     pub transaction: &'a VersionedTransaction,
 
-    /// Addresses loaded from address lookup tables for V0 transactions.
-    /// Resolution uses the rooted bank, so address lookup tables created between
-    /// the root slot and the current slot will not resolve. This field is `None`
-    /// for legacy transactions, when the transaction has no address table lookups,
-    /// when ALT resolution is not enabled by the plugin, or when resolution fails
-    /// (e.g. the lookup table account does not exist at the root slot).
+    /// Addresses resolved from a v0 transaction's lookup tables using the rooted bank.
+    ///
+    /// This field is `None` if the transaction has no lookups, no plugin requested
+    /// resolution, the message fails sanitization, or a lookup fails. For example,
+    /// a table created after the root slot may be unavailable.
+    ///
+    /// The plugin still receives the original transaction when sanitization or
+    /// resolution fails.
     pub loaded_addresses: Option<&'a LoadedAddresses>,
 
     /// The inclusive starting shred index of the completed data set containing this transaction.
@@ -1008,9 +1010,9 @@ pub trait GeyserPlugin: Any + Send + Sync + std::fmt::Debug {
     }
 
     /// Check if the plugin wants address lookup table (ALT) resolution for
-    /// deshred transactions. Default is false. When true, the validator will
-    /// resolve V0 transaction address lookups using the rooted bank and
-    /// populate `loaded_addresses` in `ReplicaDeshredTransactionInfoV3`.
+    /// deshred transactions. Default is false. If any plugin requests resolution,
+    /// the validator attempts to populate
+    /// [`ReplicaDeshredTransactionInfoV3::loaded_addresses`] for all subscribers.
     /// This adds accounts DB I/O on the shred insertion path, so plugins
     /// that only need the raw transaction should leave this disabled.
     fn deshred_transaction_alt_resolution_enabled(&self) -> bool {
