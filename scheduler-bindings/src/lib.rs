@@ -238,6 +238,10 @@ pub struct ProgressMessage {
     /// i.e. allocated_accounts_data_size_limit - current_allocated_accounts_data_size.
     /// Only valid if currently leader, otherwise the value is undefined.
     pub remaining_allocated_accounts_data_size: u64,
+    /// The remaining serialized entry bytes allowed in the block.
+    /// i.e. max_entry_bytes_per_slot - current_entry_bytes_used.
+    /// Only valid if currently leader, otherwise the value is undefined.
+    pub remaining_entry_bytes: u64,
     /// The latest blockhash of the working bank.
     /// Only valid if `leader_state == LEADER_READY`, otherwise zeroed.
     pub latest_blockhash: [u8; 32],
@@ -393,6 +397,18 @@ pub struct CheckWorkerToPackMessage {
     /// `batch.num_transactions`. Otherwise, this field is undefined.
     /// See [`CheckResponseRegion`] for details.
     pub responses: CheckResponseRegion,
+    /// Block cost limit of the bank this batch was checked against.
+    /// Only valid if `processed_code` is [`processed_codes::PROCESSED`],
+    /// otherwise the value is undefined.
+    pub block_cost_limit: u64,
+    /// Account data allocation limit, in bytes, of the bank this batch was checked against.
+    /// Only valid if `processed_code` is [`processed_codes::PROCESSED`],
+    /// otherwise the value is undefined.
+    pub allocated_accounts_data_size_limit: u64,
+    /// Serialized entry bytes limit of the bank this batch was checked against.
+    /// Only valid if `processed_code` is [`processed_codes::PROCESSED`],
+    /// otherwise the value is undefined.
+    pub entry_bytes_limit: u64,
 }
 
 pub mod worker_message_types {

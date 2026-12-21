@@ -97,6 +97,7 @@ fn message_passing_on_all_queues() {
         leader_range_end: 16,
         remaining_cost_units: 12_000_000,
         remaining_allocated_accounts_data_size: 20_000_000,
+        remaining_entry_bytes: 18_000_000,
         latest_blockhash: [42; 32],
         target_bank_time_ms: 0,
     };
@@ -117,6 +118,9 @@ fn message_passing_on_all_queues() {
             num_transaction_responses: 2,
             transaction_responses_offset: 1,
         },
+        block_cost_limit: 60_000_000,
+        allocated_accounts_data_size_limit: 100_000_000,
+        entry_bytes_limit: 20_971_520,
     };
     let worker_to_pack = ExecutionWorkerToPackMessage {
         batch,
@@ -436,6 +440,7 @@ fn local_session_message_passing_on_all_queues() {
         leader_range_end: 16,
         remaining_cost_units: 12_000_000,
         remaining_allocated_accounts_data_size: 20_000_000,
+        remaining_entry_bytes: 18_000_000,
         latest_blockhash: [42; 32],
         target_bank_time_ms: 0,
     };
@@ -456,6 +461,9 @@ fn local_session_message_passing_on_all_queues() {
             num_transaction_responses: 2,
             transaction_responses_offset: 1,
         },
+        block_cost_limit: 60_000_000,
+        allocated_accounts_data_size_limit: 100_000_000,
+        entry_bytes_limit: 20_971_520,
     };
     let worker_to_pack = ExecutionWorkerToPackMessage {
         batch,
