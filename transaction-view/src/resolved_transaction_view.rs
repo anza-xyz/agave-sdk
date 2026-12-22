@@ -1,5 +1,6 @@
 use {
     crate::{
+        MAX_ACCOUNTS_PER_TRANSACTION,
         result::{Result, TransactionViewError},
         transaction_version::TransactionVersion,
         transaction_view::TransactionView,
@@ -37,9 +38,7 @@ pub struct ResolvedTransactionView<D: AsRef<[u8]>, A = LoadedAddresses> {
     /// The resolved address lookups.
     resolved_addresses: Option<A>,
     /// A cache for whether an address is writable.
-    // Sanitized transactions are guaranteed to have a maximum of 256 keys,
-    // because account indexing is done with a u8.
-    writable_cache: [bool; 256],
+    writable_cache: [bool; MAX_ACCOUNTS_PER_TRANSACTION],
 }
 
 impl<D: AsRef<[u8]>, A> Deref for ResolvedTransactionView<D, A> {
@@ -114,7 +113,7 @@ where
         view: &TransactionView<true, D>,
         resolved_addresses: Option<LoadedAddressesView<'_>>,
         reserved_account_keys: &HashSet<Pubkey, S>,
-    ) -> [bool; 256] {
+    ) -> [bool; MAX_ACCOUNTS_PER_TRANSACTION] {
         // Build account keys so that we can iterate over and check if
         // an address is writable.
         let account_keys = AccountKeys::new_with_loaded_addresses_view(
@@ -122,7 +121,7 @@ where
             resolved_addresses,
         );
 
-        let mut is_writable_cache = [false; 256];
+        let mut is_writable_cache = [false; MAX_ACCOUNTS_PER_TRANSACTION];
         let num_static_account_keys = usize::from(view.num_static_account_keys());
         let num_writable_lookup_accounts = usize::from(view.total_writable_lookup_accounts());
         let num_signed_accounts = usize::from(view.num_required_signatures());
