@@ -242,7 +242,7 @@ impl AvailableStream {
     ///
     /// # Safety
     /// - `slot_index` is the [`Subscriber::slot_index`] of a dead subscriber of this
-    ///   stream, which is never used again.
+    ///   stream, and no live subscriber holds that slot.
     /// - No other subscriber of this stream connects, drops or recovers concurrently.
     pub unsafe fn try_recover_typed<T: wincode_dynamic::SchemaDynamic>(
         self,
