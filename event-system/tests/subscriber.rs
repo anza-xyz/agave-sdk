@@ -3,7 +3,10 @@
 mod common;
 
 use {
-    crate::common::{TEST_CONFIG, TEST_EVENT, TestContextBuilder, TestEvent, assert_received},
+    crate::common::{
+        TEST_CONFIG, TEST_EVENT, TEST_STREAM_NAME, TestContextBuilder, TestEnumEvent, TestEvent,
+        assert_received,
+    },
     agave_event_system::{
         publisher::PublishError,
         subscriber::{RecvTimeoutError, StreamExplorer, TryRecoverError},
@@ -83,16 +86,42 @@ fn recovered_subscriber_resumes_where_the_dead_subscriber_stopped() {
     );
 
     // SAFETY: the stream has no slot with this index.
-    let invalid =
-        unsafe { available_stream().try_recover_typed::<TestEvent>(TEST_CONFIG.subscriber_slots) };
+    let invalid = unsafe { available_stream().try_recover(TEST_CONFIG.subscriber_slots) };
     assert_matches!(invalid, Err(TryRecoverError::InvalidSlotIndex));
     // SAFETY: the forgotten subscriber is never used again.
-    let mut recovered =
-        unsafe { available_stream().try_recover_typed::<TestEvent>(slot_index) }.unwrap();
+    let mut recovered = unsafe { available_stream().try_recover(slot_index) }
+        .unwrap()
+        .into_typed::<TestEvent>()
+        .unwrap();
 
     let received: Vec<u64> =
         std::iter::from_fn(|| Some(recovered.try_recv().ok()?.decode().unwrap().value)).collect();
     assert_eq!(received, unread);
     publisher.publish(&TEST_EVENT).unwrap();
     assert_received([&mut recovered]);
+}
+
+#[test]
+fn into_typed_with_the_wrong_type_gives_the_subscriber_back() {
+    let test_context = TestContextBuilder::new()
+        .with_policy_enabling_all_streams()
+        .build();
+    let mut publisher = test_context
+        .event_system
+        .create_stream::<TestEvent>(TEST_STREAM_NAME, TEST_CONFIG)
+        .unwrap()
+        .try_create_publisher()
+        .unwrap();
+    let subscriber = StreamExplorer::new(test_context.event_system_path())
+        .available_streams()
+        .next()
+        .unwrap()
+        .try_connect_dynamic()
+        .unwrap();
+
+    let error = subscriber.into_typed::<TestEnumEvent>().unwrap_err();
+    publisher.publish(&TEST_EVENT).unwrap();
+    let mut subscriber = error.subscriber.into_typed::<TestEvent>().unwrap();
+
+    assert_received([&mut subscriber]);
 }

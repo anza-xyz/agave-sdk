@@ -92,7 +92,7 @@ impl<Mode> Subscriber<Mode> {
         self.backend.recv_timeout(timeout).map(StreamMessage::new)
     }
 
-    /// The slot to pass to [`AvailableStream::try_recover_typed`] if this subscriber dies.
+    /// The slot to pass to [`AvailableStream::try_recover`] if this subscriber dies.
     pub fn slot_index(&self) -> usize {
         self.backend.slot_index()
     }
@@ -109,6 +109,39 @@ impl<Mode> Subscriber<Mode> {
             mode: PhantomData,
         }
     }
+}
+
+impl Subscriber<Dynamic> {
+    /// Switches to static decoding of the messages into a concrete type `T`.
+    ///
+    /// If the stream schema does not match `T`, the subscriber is given back in the
+    /// error, so its slot and unread messages are kept.
+    pub fn into_typed<T: wincode_dynamic::SchemaDynamic>(
+        self,
+    ) -> Result<Subscriber<Typed<T>>, Box<IntoTypedError>> {
+        match check_schema::<T>(self.backend.schema()) {
+            Ok(()) => Ok(Subscriber::new(self.backend)),
+            Err(mismatch) => Err(Box::new(IntoTypedError {
+                subscriber: self,
+                mismatch,
+            })),
+        }
+    }
+}
+
+fn check_schema<T: wincode_dynamic::SchemaDynamic>(
+    actual_schema: &RootSchema,
+) -> Result<(), Box<SchemaMismatch>> {
+    let expected_schema = T::schema();
+
+    if expected_schema != *actual_schema {
+        return Err(Box::new(SchemaMismatch {
+            expected: expected_schema,
+            actual: actual_schema.clone(),
+        }));
+    }
+
+    Ok(())
 }
 
 /// A message received from a stream with [`Subscriber::try_recv`].
@@ -227,8 +260,7 @@ impl AvailableStream {
     pub fn try_connect_typed<T: wincode_dynamic::SchemaDynamic>(
         self,
     ) -> Result<Subscriber<Typed<T>>, TryConnectTypedError> {
-        self.check_schema::<T>()
-            .map_err(TryConnectTypedError::SchemaMismatch)?;
+        check_schema::<T>(self.0.stream_schema()).map_err(TryConnectTypedError::SchemaMismatch)?;
 
         self.0
             .try_connect()
@@ -240,33 +272,18 @@ impl AvailableStream {
     /// died without running [`Drop::drop`], resuming where it stopped. Messages held
     /// on the stream since it died are received again
     ///
+    /// Use [`Subscriber::into_typed`] to decode the messages into a concrete type.
+    ///
     /// # Safety
     /// - `slot_index` is the [`Subscriber::slot_index`] of a dead subscriber of this
     ///   stream, and no live subscriber holds that slot.
     /// - No other subscriber of this stream connects, drops or recovers concurrently.
-    pub unsafe fn try_recover_typed<T: wincode_dynamic::SchemaDynamic>(
+    pub unsafe fn try_recover(
         self,
         slot_index: usize,
-    ) -> Result<Subscriber<Typed<T>>, TryRecoverError> {
-        self.check_schema::<T>()
-            .map_err(TryRecoverError::SchemaMismatch)?;
-
+    ) -> Result<Subscriber<Dynamic>, TryRecoverError> {
         // SAFETY: the caller upholds the requirements of this function.
-        unsafe { self.0.try_recover(slot_index) }.map(Subscriber::<Typed<T>>::new)
-    }
-
-    fn check_schema<T: wincode_dynamic::SchemaDynamic>(&self) -> Result<(), Box<SchemaMismatch>> {
-        let expected_schema = T::schema();
-        let actual_schema = self.0.stream_schema();
-
-        if expected_schema != *actual_schema {
-            return Err(Box::new(SchemaMismatch {
-                expected: expected_schema,
-                actual: actual_schema.clone(),
-            }));
-        }
-
-        Ok(())
+        unsafe { self.0.try_recover(slot_index) }.map(Subscriber::<Dynamic>::new)
     }
 }
 
@@ -294,11 +311,17 @@ pub enum TryConnectTypedError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum TryRecoverError {
-    #[error("stream schema does not match the requested type")]
-    SchemaMismatch(Box<SchemaMismatch>),
-
     #[error("the stream has no subscriber slot with the given index")]
     InvalidSlotIndex,
+}
+
+/// The stream schema does not match the requested type. Holds the subscriber
+/// given back by [`Subscriber::into_typed`].
+#[derive(Debug, thiserror::Error)]
+#[error("stream schema does not match the requested type")]
+pub struct IntoTypedError {
+    pub subscriber: Subscriber<Dynamic>,
+    pub mismatch: Box<SchemaMismatch>,
 }
 
 #[derive(Debug)]

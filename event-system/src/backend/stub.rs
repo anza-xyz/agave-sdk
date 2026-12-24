@@ -116,6 +116,7 @@ impl StreamExplorer {
 #[derive(Debug)]
 pub(crate) struct Subscriber {
     stream_name: StreamName,
+    schema: RootSchema,
 }
 
 impl Subscriber {
@@ -144,6 +145,10 @@ impl Subscriber {
 
     pub(crate) fn slot_index(&self) -> usize {
         0
+    }
+
+    pub(crate) fn schema(&self) -> &RootSchema {
+        &self.schema
     }
 }
 
@@ -214,17 +219,19 @@ impl AvailableStream {
     pub(crate) fn try_connect(self) -> Result<Subscriber, TryConnectError> {
         Ok(Subscriber {
             stream_name: self.stream_name,
+            schema: self.dummy_schema,
         })
     }
 
     /// # Safety
-    /// See [`crate::subscriber::AvailableStream::try_recover_typed`].
+    /// See [`crate::subscriber::AvailableStream::try_recover`].
     pub(crate) unsafe fn try_recover(
         self,
         _slot_index: usize,
     ) -> Result<Subscriber, TryRecoverError> {
         Ok(Subscriber {
             stream_name: self.stream_name,
+            schema: self.dummy_schema,
         })
     }
 }

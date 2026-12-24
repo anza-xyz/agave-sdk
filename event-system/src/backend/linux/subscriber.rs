@@ -74,6 +74,10 @@ impl Subscriber {
     pub(crate) fn slot_index(&self) -> usize {
         self.slice_consumer.index()
     }
+
+    pub(crate) fn schema(&self) -> &RootSchema {
+        &self.schema
+    }
 }
 
 #[derive(Debug)]
@@ -178,7 +182,7 @@ impl AvailableStream {
     }
 
     /// # Safety
-    /// See [`crate::subscriber::AvailableStream::try_recover_typed`].
+    /// See [`crate::subscriber::AvailableStream::try_recover`].
     pub(crate) unsafe fn try_recover(
         self,
         slot_index: usize,
