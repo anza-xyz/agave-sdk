@@ -236,9 +236,9 @@ impl AvailableStream {
             .map_err(TryConnectTypedError::Connection)
     }
 
-    /// Takes over the slot of a subscriber that died without being dropped, such as
-    /// one whose process was killed, and resumes where it stopped on each lane. A
-    /// message it was holding when it died is received again.
+    /// Attempts to connect to the stream by taking over the slot of a subscriber that
+    /// died without running [`Drop::drop`], resuming where it stopped. Messages held
+    /// on the stream since it died are received again
     ///
     /// # Safety
     /// - `slot_index` is the [`Subscriber::slot_index`] of a dead subscriber of this
