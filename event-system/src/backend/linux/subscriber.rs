@@ -2,7 +2,7 @@ use {
     super::{QUEUE_FILE_NAME_PREFIX, REQUIRED_SEALS, SCHEMA_FILE_NAME, STREAMS_DIRECTORY_NAME},
     crate::{
         stream_name::{StreamName, StreamNameValidationError},
-        subscriber::{RecvTimeoutError, TryConnectError, TryRecvError},
+        subscriber::{RecvTimeoutError, TryConnectError, TryRecoverError, TryRecvError},
     },
     nix::{
         dir::Dir,
@@ -69,6 +69,14 @@ impl Subscriber {
         LanesMetadata {
             broadcast_handle: self.slice_consumer.broadcast_handle(),
         }
+    }
+
+    pub(crate) fn slot_index(&self) -> usize {
+        self.slice_consumer.index()
+    }
+
+    pub(crate) fn schema(&self) -> &RootSchema {
+        &self.schema
     }
 }
 
@@ -165,6 +173,24 @@ impl AvailableStream {
         let Ok(slice_consumer) = slice_consumer_result else {
             return Err(TryConnectError::SubscriberSlotsExhausted);
         };
+
+        Ok(Subscriber {
+            slice_consumer,
+            stream_name: self.stream_name,
+            schema: self.schema,
+        })
+    }
+
+    /// # Safety
+    /// See [`crate::subscriber::AvailableStream::try_recover`].
+    pub(crate) unsafe fn try_recover(
+        self,
+        slot_index: usize,
+    ) -> Result<Subscriber, TryRecoverError> {
+        // SAFETY: byte arrays as in `try_connect`, and the caller upholds the recovery
+        // contract. Publishers joining or leaving touch only their lane's ownership word.
+        let slice_consumer = unsafe { self.broadcast_handle.recover_slice_consumer(slot_index) }
+            .map_err(|_| TryRecoverError::InvalidSlotIndex)?;
 
         Ok(Subscriber {
             slice_consumer,

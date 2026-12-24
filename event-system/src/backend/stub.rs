@@ -5,7 +5,7 @@ use {
         publisher::PublishError,
         stream_name::StreamName,
         stream_policy::StreamPolicy,
-        subscriber::{RecvTimeoutError, TryConnectError, TryRecvError},
+        subscriber::{RecvTimeoutError, TryConnectError, TryRecoverError, TryRecvError},
     },
     std::{
         fmt::Debug,
@@ -116,6 +116,7 @@ impl StreamExplorer {
 #[derive(Debug)]
 pub(crate) struct Subscriber {
     stream_name: StreamName,
+    schema: RootSchema,
 }
 
 impl Subscriber {
@@ -140,6 +141,14 @@ impl Subscriber {
 
     pub(crate) fn lanes_metadata(&self) -> LanesMetadata {
         LanesMetadata
+    }
+
+    pub(crate) fn slot_index(&self) -> usize {
+        0
+    }
+
+    pub(crate) fn schema(&self) -> &RootSchema {
+        &self.schema
     }
 }
 
@@ -210,6 +219,19 @@ impl AvailableStream {
     pub(crate) fn try_connect(self) -> Result<Subscriber, TryConnectError> {
         Ok(Subscriber {
             stream_name: self.stream_name,
+            schema: self.dummy_schema,
+        })
+    }
+
+    /// # Safety
+    /// See [`crate::subscriber::AvailableStream::try_recover`].
+    pub(crate) unsafe fn try_recover(
+        self,
+        _slot_index: usize,
+    ) -> Result<Subscriber, TryRecoverError> {
+        Ok(Subscriber {
+            stream_name: self.stream_name,
+            schema: self.dummy_schema,
         })
     }
 }
