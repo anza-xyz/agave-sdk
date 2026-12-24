@@ -123,8 +123,8 @@ impl<Mode> std::fmt::Debug for StreamMessage<'_, Mode> {
 }
 
 impl<'a, Mode> StreamMessage<'a, Mode> {
-    /// The encoded event, followed by unspecified bytes up to the size of its queue cell.
-    pub fn payload(&self) -> &[u8] {
+    /// The raw byte encoding of the event on the stream
+    pub fn raw_payload(&self) -> &[u8] {
         self.backend.payload()
     }
 
