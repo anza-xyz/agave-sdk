@@ -10,6 +10,7 @@ use {
     std::{
         fmt::Debug,
         marker::PhantomData,
+        num::NonZeroUsize,
         path::{Path, PathBuf},
         time::Duration,
     },
@@ -138,6 +139,21 @@ impl Subscriber {
         Err(RecvTimeoutError)
     }
 
+    pub(crate) fn try_recv_batch(
+        &mut self,
+        _max: NonZeroUsize,
+    ) -> Result<StreamBatch<'_>, TryRecvError> {
+        Err(TryRecvError::Empty)
+    }
+
+    pub(crate) fn recv_batch_timeout(
+        &mut self,
+        _max: NonZeroUsize,
+        _timeout: Duration,
+    ) -> Result<StreamBatch<'_>, RecvTimeoutError> {
+        Err(RecvTimeoutError)
+    }
+
     pub(crate) fn lanes_metadata(&self) -> LanesMetadata {
         LanesMetadata
     }
@@ -211,5 +227,46 @@ impl AvailableStream {
         Ok(Subscriber {
             stream_name: self.stream_name,
         })
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct StreamBatch<'a> {
+    never: std::convert::Infallible,
+    marker: PhantomData<&'a ()>,
+}
+
+impl StreamBatch<'_> {
+    pub(crate) fn len(&self) -> usize {
+        match self.never {}
+    }
+    pub(crate) fn schema(&self) -> &RootSchema {
+        match self.never {}
+    }
+    pub(crate) fn lane_metadata(&self) -> LaneMetadata<'_> {
+        match self.never {}
+    }
+    pub(crate) fn get(&self, _index: usize) -> Option<&[u8]> {
+        match self.never {}
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use {super::*, std::assert_matches};
+
+    #[test]
+    fn empty_and_timeout() {
+        let mut s = Subscriber {
+            stream_name: crate::stream_name!("empty"),
+        };
+        assert_matches!(
+            s.try_recv_batch(NonZeroUsize::MIN),
+            Err(TryRecvError::Empty)
+        );
+        assert_matches!(
+            s.recv_batch_timeout(NonZeroUsize::MIN, Duration::ZERO),
+            Err(RecvTimeoutError)
+        );
     }
 }

@@ -1,7 +1,7 @@
 pub use wincode::ReadError;
 use {
     crate::{backend, stream_name::StreamName},
-    std::{marker::PhantomData, path::PathBuf, time::Duration},
+    std::{marker::PhantomData, num::NonZeroUsize, path::PathBuf, time::Duration},
     wincode::Deserialize,
     wincode_dynamic::{Decoder, Fields, RootSchema},
 };
@@ -92,6 +92,27 @@ impl<Mode> Subscriber<Mode> {
         self.backend.recv_timeout(timeout).map(StreamMessage::new)
     }
 
+    /// Reserves up to `max` currently available messages from one lane.
+    /// Dropping the guard consumes the entire reservation, including unread messages.
+    pub fn try_recv_batch(
+        &mut self,
+        max: NonZeroUsize,
+    ) -> Result<StreamBatch<'_, Mode>, TryRecvError> {
+        self.backend.try_recv_batch(max).map(StreamBatch::new)
+    }
+
+    /// Waits for the first message, then reserves up to `max` available on that lane.
+    /// Dropping the guard consumes the entire reservation, including unread messages.
+    pub fn recv_batch_timeout(
+        &mut self,
+        max: NonZeroUsize,
+        timeout: Duration,
+    ) -> Result<StreamBatch<'_, Mode>, RecvTimeoutError> {
+        self.backend
+            .recv_batch_timeout(max, timeout)
+            .map(StreamBatch::new)
+    }
+
     /// Returns the [`LaneMetadata`] of every lane of the stream, including lanes
     /// that no publisher holds.
     pub fn lanes_metadata(&self) -> LanesMetadata {
@@ -149,18 +170,91 @@ impl<'a> StreamMessage<'a, Dynamic> {
     /// Decodes the message into a [`DecodedMessage`], whose fields can be
     /// reflected over.
     pub fn decode<'de>(&'de self) -> Result<DecodedMessage<'a, 'de>, ReadError> {
-        Ok(match Decoder::new(self.backend.schema()) {
-            Decoder::Struct(schema_decoder) => DecodedMessage::Struct {
-                fields: schema_decoder.fields(self.backend.payload()),
-            },
-            Decoder::Enum(enum_decoder) => {
-                let variant_decoder = enum_decoder.decode_variant(self.backend.payload())?;
-                DecodedMessage::Enum {
-                    variant_name: variant_decoder.variant_name(),
-                    fields: variant_decoder.fields(),
-                }
+        decode_dynamic(self.backend.schema(), self.backend.payload())
+    }
+}
+
+fn decode_dynamic<'a, 'de>(
+    schema: &'a RootSchema,
+    payload: &'de [u8],
+) -> Result<DecodedMessage<'a, 'de>, ReadError> {
+    Ok(match Decoder::new(schema) {
+        Decoder::Struct(schema_decoder) => DecodedMessage::Struct {
+            fields: schema_decoder.fields(payload),
+        },
+        Decoder::Enum(enum_decoder) => {
+            let variant_decoder = enum_decoder.decode_variant(payload)?;
+            DecodedMessage::Enum {
+                variant_name: variant_decoder.variant_name(),
+                fields: variant_decoder.fields(),
             }
+        }
+    })
+}
+
+/// A nonempty batch of consecutive messages from a single lane.
+///
+/// Dropping the batch consumes all reserved messages, including
+/// those that have not been read.
+#[derive(Debug)]
+pub struct StreamBatch<'a, Mode> {
+    backend: backend::StreamBatch<'a>,
+    mode: PhantomData<Mode>,
+}
+
+impl<'a, Mode> StreamBatch<'a, Mode> {
+    fn new(backend: backend::StreamBatch<'a>) -> Self {
+        Self {
+            backend,
+            mode: PhantomData,
+        }
+    }
+
+    /// Number of reserved cells, always positive.
+    #[allow(clippy::len_without_is_empty)]
+    pub fn len(&self) -> usize {
+        self.backend.len()
+    }
+
+    /// The lane shared by all reserved messages.
+    pub fn lane_metadata(&self) -> LaneMetadata<'_> {
+        LaneMetadata(self.backend.lane_metadata())
+    }
+
+    /// Borrows an item until the guard is released, or returns None outside its bounds.
+    pub fn get(&self, index: usize) -> Option<BatchItem<'_, Mode>> {
+        Some(BatchItem {
+            payload: self.backend.get(index)?,
+            schema: self.backend.schema(),
+            mode: PhantomData,
         })
+    }
+
+    /// Borrows the reserved messages in publication order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = BatchItem<'_, Mode>> + '_ {
+        (0..self.len()).map(|i| self.get(i).expect("index in reservation"))
+    }
+}
+
+/// One message borrowed from a [`StreamBatch`].
+#[derive(Debug)]
+pub struct BatchItem<'a, Mode> {
+    payload: &'a [u8],
+    schema: &'a RootSchema,
+    mode: PhantomData<Mode>,
+}
+
+impl<T: for<'de> Deserialize<'de, Dst = T>> BatchItem<'_, Typed<T>> {
+    /// Decodes this message using the schema checked at connection.
+    pub fn decode(&self) -> Result<T, ReadError> {
+        wincode::deserialize(self.payload)
+    }
+}
+
+impl<'a> BatchItem<'a, Dynamic> {
+    /// Reflects over this message using the stream schema.
+    pub fn decode(&self) -> Result<DecodedMessage<'a, 'a>, ReadError> {
+        decode_dynamic(self.schema, self.payload)
     }
 }
 

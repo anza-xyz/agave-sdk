@@ -10,12 +10,13 @@ use {
         sys::stat::Mode,
     },
     shaq::{
-        broadcast::{Broadcast, SliceReadGuard, UnknownType},
+        broadcast::{Broadcast, SliceReadBatch, SliceReadGuard, UnknownType},
         error::WaitError,
     },
     std::{
         fs::File,
         io::{self, Read},
+        num::NonZeroUsize,
         os::fd::AsRawFd,
         path::PathBuf,
         time::Duration,
@@ -65,6 +66,35 @@ impl Subscriber {
         })
     }
 
+    pub(crate) fn try_recv_batch(
+        &mut self,
+        max: NonZeroUsize,
+    ) -> Result<StreamBatch<'_>, TryRecvError> {
+        let guard = self
+            .slice_consumer
+            .try_reserve_read_batch(max)
+            .ok_or(TryRecvError::Empty)?;
+        Ok(StreamBatch {
+            schema: &self.schema,
+            guard,
+        })
+    }
+
+    pub(crate) fn recv_batch_timeout(
+        &mut self,
+        max: NonZeroUsize,
+        timeout: Duration,
+    ) -> Result<StreamBatch<'_>, RecvTimeoutError> {
+        let guard = self
+            .slice_consumer
+            .reserve_read_batch_timeout(max, timeout)
+            .map_err(|_: WaitError| RecvTimeoutError)?;
+        Ok(StreamBatch {
+            schema: &self.schema,
+            guard,
+        })
+    }
+
     pub(crate) fn lanes_metadata(&self) -> LanesMetadata {
         LanesMetadata {
             broadcast_handle: self.slice_consumer.broadcast_handle(),
@@ -89,6 +119,32 @@ impl<'a> StreamMessage<'a> {
 
     pub(crate) fn lane_metadata(&self) -> LaneMetadata<'_> {
         LaneMetadata(self.read_guard.lane_metadata())
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct StreamBatch<'a> {
+    schema: &'a RootSchema,
+    guard: SliceReadBatch<'a>,
+}
+
+impl StreamBatch<'_> {
+    pub(crate) fn len(&self) -> usize {
+        self.guard.len()
+    }
+    pub(crate) fn schema(&self) -> &RootSchema {
+        self.schema
+    }
+    pub(crate) fn lane_metadata(&self) -> LaneMetadata<'_> {
+        LaneMetadata(self.guard.lane_metadata())
+    }
+    pub(crate) fn get(&self, index: usize) -> Option<&[u8]> {
+        if index >= self.guard.len() {
+            return None;
+        }
+        // SAFETY: index is in the reserved range. The returned borrow cannot
+        // outlive this guard, which keeps the consumer cursor in place.
+        Some(unsafe { self.guard.as_slice(index) })
     }
 }
 
