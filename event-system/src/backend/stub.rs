@@ -250,3 +250,23 @@ impl StreamBatch<'_> {
         match self.never {}
     }
 }
+
+#[cfg(test)]
+mod batch_tests {
+    use {super::*, std::assert_matches};
+
+    #[test]
+    fn empty_and_timeout() {
+        let mut s = Subscriber {
+            stream_name: crate::stream_name!("empty"),
+        };
+        assert_matches!(
+            s.try_recv_batch(NonZeroUsize::MIN),
+            Err(TryRecvError::Empty)
+        );
+        assert_matches!(
+            s.recv_batch_timeout(NonZeroUsize::MIN, Duration::ZERO),
+            Err(RecvTimeoutError)
+        );
+    }
+}
