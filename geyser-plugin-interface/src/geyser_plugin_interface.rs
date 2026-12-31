@@ -640,6 +640,10 @@ pub enum SlotStatus {
 
     /// A bank is marked dead. A replacement bank at the same slot may still succeed.
     Dead(String),
+
+    /// A post-quantum finalization proof covers this rooted bank directly
+    /// or through a descendant on the same chain (SIMD-0772).
+    PqFinalized,
 }
 
 impl SlotStatus {
@@ -652,6 +656,7 @@ impl SlotStatus {
             SlotStatus::Completed => "completed",
             SlotStatus::CreatedBank => "created_bank",
             SlotStatus::Dead(_error) => "dead",
+            SlotStatus::PqFinalized => "pq_finalized",
         }
     }
 }
@@ -796,7 +801,8 @@ pub trait GeyserPlugin: Any + Send + Sync + std::fmt::Debug {
     ///
     /// `bank_id` identifies the concrete bank instance associated with this
     /// status update. This method is called for statuses tied to a particular
-    /// `Bank`: `Confirmed`, `Processed`, `Rooted`, `CreatedBank`, and `Dead`.
+    /// `Bank` including `Confirmed`, `Processed`, `Rooted`, `CreatedBank`, `Dead`,
+    /// and `PqFinalized`.
     /// By default, this forwards to `update_slot_status` once. Plugins overriding
     /// this method are responsible for handling these statuses themselves.
     #[allow(unused_variables)]
@@ -1063,6 +1069,16 @@ mod tests {
             self.0.lock().unwrap().push(status.clone());
             Ok(())
         }
+    }
+
+    #[test]
+    fn test_pq_finalized_slot_status() {
+        let plugin = LegacyPlugin::default();
+        assert_eq!(SlotStatus::PqFinalized.as_str(), "pq_finalized");
+        plugin
+            .update_bank_status(42, Some(41), &SlotStatus::PqFinalized, 7)
+            .unwrap();
+        assert_eq!(*plugin.0.lock().unwrap(), [SlotStatus::PqFinalized]);
     }
 
     #[test]
