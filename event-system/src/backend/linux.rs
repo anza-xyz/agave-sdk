@@ -28,7 +28,8 @@ use {
 pub(crate) use {
     publisher::Publisher,
     subscriber::{
-        AvailableStream, LaneMetadata, LanesMetadata, StreamExplorer, StreamMessage, Subscriber,
+        AvailableStream, LaneMetadata, LanesMetadata, StreamBatch, StreamExplorer, StreamMessage,
+        Subscriber,
     },
 };
 
